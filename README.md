@@ -1,9 +1,18 @@
 # MV Jukebox
 
-Plays music videos from the Kodi library on the Xbox Kodi, following Music Assistant playlists,
+Plays music videos from the Kodi library on any Kodi (picked in Home Assistant), following Music Assistant playlists,
 in random order, with optional MTV-style bumpers between videos and an MTV-style song caption.
 Also plays TV episodes: a random "TV channel" of chosen shows, or a show from a chosen episode. No user interface: it shows up in
 Home Assistant as one MQTT device.
+
+| Music videos | TV shows |
+|---|---|
+| ![The Jukebox page in Home Assistant](docs/images/dashboard-music.png) | ![The TV page in Home Assistant](docs/images/dashboard-tv.png) |
+
+![MTV-style song caption over a music video (mock-up)](docs/images/caption-mock.jpg)
+
+*The song caption, drawn by the jukebox in the font of your choice and slid in by the Kodi add-on
+(mock-up over a made-up background).*
 
 ## How it works
 
@@ -34,6 +43,7 @@ read-only mount and hands Kodi the `smb://` path of the chosen file.
 | `sensor.jukebox_now_playing` | "Artist – Title (Year)", details as attributes |
 | `sensor.jukebox_coverage` | % of the selected mix's tracks that have a video; missing songs as attributes |
 | `switch.jukebox_song_info` | MTV-style caption (artist, "title", year) over each video for 5 s |
+| `select.jukebox_player` | the Kodi to play on (see Players below); what was playing starts again there |
 
 ### TV page
 
@@ -57,6 +67,24 @@ back to music videos. Shows from another language folder (`.../TVShowsES/...`, `
 sets the language left untagged. When two files are filed as the same episode, the one whose file
 name has the episode's title is kept. The channel is kept in `/data/state.json`; the TV library (same ids on both
 Kodis) is re-read with the music videos, and saved to `/data/tv.json` for when no Kodi is reachable.
+
+### Players
+
+Any Kodi with the add-on (below) can be the player. With the add-on setting **Jukebox address**
+filled in (the jukebox's `CAPTION_URL`, e.g. `http://192.168.1.20:8199`), the add-on's background
+service announces its Kodi to the jukebox when Kodi starts and every minute after (`POST /register`
+with the Kodi's name and web server port; the jukebox takes the address from the connection), and
+says goodbye when Kodi closes. `select.jukebox_player` lists the configured Kodi (`KODI_HOST`, named
+`KODI_NAME`) plus every Kodi that registered; one silent for 3 minutes drops off the list, unless it
+is the one selected. Picking another player stops playback on the old one and starts the mix or TV
+channel again on the new one. The choice and the list are kept in `/data/state.json` and
+`/data/players.json`.
+
+Each Kodi needs Settings > Services > Control > **Allow remote control via HTTP** and **Allow remote
+control from applications on other systems** on; the add-on reports it in the select's attributes
+(`problem`) when they are off. The add-on setting **Player name** overrides the Kodi device name.
+`python kodi-addon/build.py --jukebox http://192.168.1.20:8199` builds a zip with the address
+already filled in, so there is nothing to type on a game-pad.
 
 ### Song info caption (Kodi add-on)
 
@@ -113,7 +141,8 @@ To force or block a match, create `/data/overrides.yaml` (format at the top of `
 |---|---|---|
 | `MA_URL` | | e.g. `https://music.example.net` |
 | `MA_TOKEN` | | Music Assistant > Settings > Profile > Long-lived access tokens |
-| `KODI_HOST` / `KODI_PORT` / `KODI_WS_PORT` | / 8080 / 9090 | the Kodi that plays the videos |
+| `KODI_HOST` / `KODI_PORT` / `KODI_WS_PORT` | / 8080 / 9090 | the Kodi that plays the videos (always in the Player list) |
+| `KODI_NAME` | `Kodi` | its name in the Player list |
 | `KODI_USER` / `KODI_PASS` | empty | only if Kodi's web server needs a login |
 | `MQTT_HOST` / `MQTT_PORT` / `MQTT_USER` / `MQTT_PASS` | / 1883 | |
 | `MQTT_PREFIX` | `mvjukebox` | |

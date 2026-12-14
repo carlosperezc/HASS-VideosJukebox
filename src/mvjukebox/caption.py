@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import io
 import itertools
+import json
 import logging
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -66,6 +68,8 @@ class CaptionServer:
         self.port = port
         self._images: OrderedDict[str, bytes] = OrderedDict()
         self._ids = itertools.count(1)
+        # async (host, info) -> answer: a Kodi add-on announcing itself (POST /register)
+        self.on_register: Callable[[str, dict], Awaitable[dict]] | None = None
 
     @property
     def usable(self) -> bool:
@@ -92,28 +96,53 @@ class CaptionServer:
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             request = (await asyncio.wait_for(reader.readline(), 10)).decode("latin-1").split()
-            while (await asyncio.wait_for(reader.readline(), 10)) not in (b"\r\n", b"\n", b""):
-                pass
-            path = request[1] if len(request) > 1 else ""
-            png = self._images.get(path.removeprefix("/caption/")) if path.startswith("/caption/") else None
-            if png is None:
-                writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            length = 0
+            while (line := await asyncio.wait_for(reader.readline(), 10)) not in (b"\r\n", b"\n", b""):
+                name, _, value = line.decode("latin-1").partition(":")
+                if name.strip().lower() == "content-length":
+                    length = min(int(value.strip() or 0), 64 * 1024)
+            method, path = request[0], request[1].split("?", 1)[0]
+            if method == "POST" and path == "/register" and self.on_register:
+                body = await asyncio.wait_for(reader.readexactly(length), 10) if length else b"{}"
+                try:
+                    info = json.loads(body or b"{}")
+                except ValueError:
+                    info = None
+                if not isinstance(info, dict):
+                    self._reply(writer, b"400 Bad Request", b"")
+                else:
+                    peer = (writer.get_extra_info("peername") or ("",))[0]
+                    answer = await self.on_register(peer, info)
+                    self._reply(writer, b"200 OK", json.dumps(answer).encode(), b"application/json")
             else:
-                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nCache-Control: no-store\r\n"
-                             b"Content-Length: %d\r\nConnection: close\r\n\r\n" % len(png))
-                if request[0] != "HEAD":
-                    writer.write(png)
+                png = self._images.get(path.removeprefix("/caption/")) if path.startswith("/caption/") else None
+                if png is None:
+                    self._reply(writer, b"404 Not Found", b"")
+                else:
+                    self._reply(writer, b"200 OK", png, b"image/png", head=method == "HEAD")
             await writer.drain()
-        except (asyncio.TimeoutError, ConnectionError, IndexError):
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, IndexError, ValueError):
             pass
+        except Exception:  # noqa: BLE001 - one bad request must not stop the server
+            log.exception("Caption server request failed")
         finally:
             writer.close()
 
+    @staticmethod
+    def _reply(writer: asyncio.StreamWriter, status: bytes, body: bytes, ctype: bytes = b"text/plain",
+               head: bool = False) -> None:
+        writer.write(b"HTTP/1.1 %s\r\nContent-Type: %s\r\nCache-Control: no-store\r\n"
+                     b"Content-Length: %d\r\nConnection: close\r\n\r\n" % (status, ctype, len(body)))
+        if not head:
+            writer.write(body)
+
     async def run(self) -> None:
-        if not self.usable:
-            log.info("Song info uses the skin font (no caption font file found at %r)", self.font_path)
-            return
+        """Serve the captions and the add-on's player registrations."""
         server = await asyncio.start_server(self._handle, "0.0.0.0", self.port)
-        log.info("Captions drawn with %s, served at %s", Path(self.font_path).name, self.public_url)
+        if self.usable:
+            log.info("Captions drawn with %s, served at %s", Path(self.font_path).name, self.public_url)
+        else:
+            log.info("Song info uses the skin font (no caption font file found at %r); "
+                     "player registration on port %s", self.font_path, self.port)
         async with server:
             await server.serve_forever()

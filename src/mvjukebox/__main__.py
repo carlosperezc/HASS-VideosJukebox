@@ -69,10 +69,15 @@ async def run() -> None:
         if ha:
             await ha.publish_state()
 
-    engine = Engine(s, kodi, ma, publish, library_kodi=lib_kodi)
+    def make_kodi(p) -> Kodi:
+        return Kodi(p.host, p.port, p.ws_port, s.kodi_user, s.kodi_pass)
+
+    engine = Engine(s, kodi, ma, publish, library_kodi=lib_kodi, make_kodi=make_kodi)
     ha = HAMqtt(s, engine)
     si = s.song_info
     engine.captions = CaptionServer(si.font, si.public_url, si.port, si.blur)
+    engine.captions.on_register = engine.on_register
+    await engine.resume_player()      # the Kodi chosen last, if it is still on the list
 
     # First library load. Never block startup on it: if Kodi or Music Assistant is down, the
     # device still appears in Home Assistant (unavailable) and the refresh loop retries every minute.
@@ -91,16 +96,19 @@ async def run() -> None:
 
     tasks = [
         asyncio.create_task(ha.run(), name="mqtt"),
-        asyncio.create_task(kodi.listen(engine.handle, engine.on_kodi_connection), name="kodi"),
         asyncio.create_task(engine.refresh_loop(), name="refresh"),
         asyncio.create_task(engine.captions.run(), name="captions"),
+        asyncio.create_task(engine.players_loop(), name="players"),
     ]
+    if engine._listen_task is None:
+        engine.start_listening()
     await stop.wait()
     log.info("Shutting down")
     for t in tasks:
         t.cancel()
+    await engine.stop_listening()
     await asyncio.gather(*tasks, return_exceptions=True)
-    await kodi.aclose()
+    await engine.kodi.aclose()
     if lib_kodi:
         await lib_kodi.aclose()
     await ma.aclose()

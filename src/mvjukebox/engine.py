@@ -11,6 +11,7 @@ has played, it is shuffled again.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import random
@@ -25,6 +26,7 @@ from mvjukebox.config import Settings
 from mvjukebox.kodi import VIDEO_PLAYLIST, Kodi, KodiError
 from mvjukebox.ma import MusicAssistant, Playlist, Track
 from mvjukebox.matcher import Matcher, MatchResult, Video, track_key
+from mvjukebox.players import Player, Players
 from mvjukebox.scraper import ScraperRunner
 from mvjukebox.search import LibrarySearch
 from mvjukebox.tv import Channel, Episode, Show, TvLibrary
@@ -66,9 +68,12 @@ class MixInfo:
 
 class Engine:
     def __init__(self, settings: Settings, kodi: Kodi, ma: MusicAssistant,
-                 publish: Callable[[], Awaitable[None]], library_kodi: Kodi | None = None):
+                 publish: Callable[[], Awaitable[None]], library_kodi: Kodi | None = None,
+                 make_kodi: Callable[[Player], Kodi] | None = None):
         self.s = settings
         self.kodi = kodi
+        self.make_kodi = make_kodi          # builds the client for another player; None = no switching
+        self._listen_task: asyncio.Task | None = None
         self.library_kodi = library_kodi
         self.ma = ma
         self._publish_cb = publish
@@ -87,6 +92,12 @@ class Engine:
         self.selected_mix: str | None = state.get("mix")
         self.bumpers_on: bool = bool(state.get("bumpers", settings.bumpers.enabled_default))
         self.song_info_on: bool = bool(state.get("song_info", settings.song_info.enabled_default))
+        # Kodis to play on: the configured one, plus any that registered through the add-on
+        self.players = Players(Player(settings.kodi_host, settings.kodi_name, settings.kodi_port,
+                                      settings.kodi_ws_port),
+                               settings.data_dir / "players.json" if make_kodi else None)
+        self.player_host: str = settings.kodi_host
+        self._wanted_player: str | None = state.get("player")
 
         # TV: "music" plays the selected mix, "channel" random episodes of tv_channel's shows,
         # "episodes" one show in order from a chosen episode
@@ -145,7 +156,8 @@ class Engine:
             self.s.data_dir.mkdir(parents=True, exist_ok=True)
             self._state_file.write_text(json.dumps({
                 "mix": self.selected_mix, "bumpers": self.bumpers_on, "song_info": self.song_info_on,
-                "tv_channel": self.tv_channel, "tv_show": self.tv_show}), encoding="utf-8")
+                "tv_channel": self.tv_channel, "tv_show": self.tv_show,
+                "player": self.player_host}), encoding="utf-8")
         except OSError as err:
             log.warning("Cannot save state: %s", err)
 
@@ -474,6 +486,87 @@ class Engine:
             ep = self.tv.episodes[episodeid]
             log.info("Playing %s %s and the %d episodes after it", self.tv.shows[ep.tvshowid].label, ep.code,
                      len(ids) - 1)
+
+    # ------------------------------------------------------------------ players
+
+    @property
+    def player(self) -> Player:
+        return self.players.get(self.player_host) or Player(self.player_host, self.player_host)
+
+    def start_listening(self) -> None:
+        """Follow the playback Kodi's notifications (reconnecting forever)."""
+        self._listen_task = asyncio.create_task(self.kodi.listen(self.handle, self.on_kodi_connection),
+                                                name="kodi")
+
+    async def stop_listening(self) -> None:
+        if self._listen_task:
+            self._listen_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._listen_task
+            self._listen_task = None
+
+    async def resume_player(self) -> None:
+        """At start-up: go back to the player used last, if it is still known."""
+        if self._wanted_player and self._wanted_player != self.player_host and self.players.get(self._wanted_player):
+            await self.select_player(self._wanted_player)
+
+    async def select_player(self, host: str) -> None:
+        """Move playback to another Kodi. What was playing starts again there (new shuffle)."""
+        p = self.players.get(host)
+        if p is None or self.make_kodi is None or host == self.player_host:
+            return
+        was_playing = self.active
+        log.info("Switching playback from %s to %s (%s)", self.player.name, p.name, host)
+        old = self.kodi
+        await self.stop_listening()          # so the old Kodi's "stopped" is not taken for the user's
+        if was_playing:
+            with contextlib.suppress(KodiError):
+                await old.stop()
+        self._cancel_clip()
+        if self._stop_check:
+            self._stop_check.cancel()
+            self._stop_check = None
+        self.kodi_connected, self.active, self.state, self.now_playing = False, False, "unavailable", {}
+        self.kodi = self.make_kodi(p)
+        self.player_host = host
+        self._save_state()
+        with contextlib.suppress(Exception):
+            await old.aclose()
+        self.start_listening()
+        await self.publish()
+        if was_playing:
+            for _ in range(30):              # give the new Kodi up to 15 s to answer
+                if self.kodi_connected:
+                    break
+                await asyncio.sleep(0.5)
+            if self.kodi_connected:
+                await self.restart()
+            else:
+                log.warning("%s did not answer; press Play once it is up", p.name)
+
+    async def on_register(self, host: str, info: dict) -> dict:
+        """A Kodi with the add-on announces itself (POST /register)."""
+        if info.get("leaving"):
+            changed = self.players.leave(host, keep=self.player_host)
+        else:
+            def num(key: str, default: int) -> int:
+                try:
+                    return int(info.get(key) or default)
+                except (TypeError, ValueError):
+                    return default
+            changed = self.players.register(host, str(info.get("name") or host), num("port", 8080),
+                                            num("ws_port", 9090), str(info.get("problem") or ""),
+                                            custom_name=bool(info.get("custom_name", True)))
+        if changed:
+            await self.publish()
+        return {"ok": True, "selected": host == self.player_host, "player": self.players.get(host).name
+                if self.players.get(host) else None}
+
+    async def players_loop(self, every: float = 60) -> None:
+        while True:
+            await asyncio.sleep(every)
+            if self.players.expire(keep=self.player_host):
+                await self.publish()
 
     async def restart(self) -> None:
         """Start again what was playing last: the mix with a new shuffle, or the TV channel."""

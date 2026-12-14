@@ -1,0 +1,26 @@
+# Kodi Media Center language file
+# Addon id: script.mvjukebox.overlay
+msgid ""
+msgstr ""
+"Language: en_GB\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgctxt "#32000"
+msgid "MV Jukebox"
+msgstr ""
+
+msgctxt "#32001"
+msgid "Jukebox address"
+msgstr ""
+
+msgctxt "#32002"
+msgid "The jukebox's web address, e.g. http://192.168.1.20:8199. Empty: this Kodi does not register as a player."
+msgstr ""
+
+msgctxt "#32003"
+msgid "Player name"
+msgstr ""
+
+msgctxt "#32004"
+msgid "How this Kodi is listed in Home Assistant. Empty: the Kodi device name (Settings > Services > General)."
+msgstr ""

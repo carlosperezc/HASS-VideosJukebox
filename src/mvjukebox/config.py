@@ -73,6 +73,7 @@ class Settings:
     ma_url: str
     ma_token: str
     kodi_host: str
+    kodi_name: str
     kodi_port: int
     kodi_ws_port: int
     kodi_user: str
@@ -149,6 +150,7 @@ def load_settings() -> Settings:
         ma_url=_env("MA_URL", required=True).rstrip("/"),
         ma_token=_env("MA_TOKEN", required=True),
         kodi_host=_env("KODI_HOST", required=True),
+        kodi_name=_env("KODI_NAME", "Kodi"),
         kodi_port=int(_env("KODI_PORT", "8080")),
         kodi_ws_port=int(_env("KODI_WS_PORT", "9090")),
         kodi_user=_env("KODI_USER"),

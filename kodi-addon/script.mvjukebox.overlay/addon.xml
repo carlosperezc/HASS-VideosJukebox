@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="script.mvjukebox.overlay" name="MV Jukebox song info" version="1.3.1" provider-name="MV Jukebox">
+<addon id="script.mvjukebox.overlay" name="MV Jukebox song info" version="1.4.0" provider-name="MV Jukebox">
   <requires>
     <import addon="xbmc.python" version="3.0.0"/>
   </requires>
   <extension point="xbmc.python.script" library="default.py">
     <provides>executable</provides>
   </extension>
+  <extension point="xbmc.service" library="service.py" start="login"/>
   <extension point="xbmc.addon.metadata">
     <summary lang="en_GB">MTV-style song caption for MV Jukebox</summary>
-    <description lang="en_GB">Shows the artist, title and year in the lower-left corner of the video for a few seconds. MV Jukebox runs it at the start of each music video.</description>
+    <description lang="en_GB">Shows the artist, title and year in the lower-left corner of the video for a few seconds; MV Jukebox runs it at the start of each music video. With the jukebox address set in the add-on settings, this Kodi also registers itself with the jukebox, so Home Assistant can choose it as the player.</description>
     <platform>all</platform>
     <license>MIT</license>
   </extension>

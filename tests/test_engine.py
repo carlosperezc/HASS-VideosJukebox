@@ -62,7 +62,7 @@ class FakeKodi:
 
 
 def make_engine(tmp_path: Path, n_videos=10, bumpers=False):
-    s = Settings(ma_url="", ma_token="", kodi_host="", kodi_port=0, kodi_ws_port=0, kodi_user="", kodi_pass="",
+    s = Settings(ma_url="", ma_token="", kodi_host="", kodi_name="Kodi", kodi_port=0, kodi_ws_port=0, kodi_user="", kodi_pass="",
                  kodi_library_host="", kodi_library_port=0, mqtt_host="", mqtt_port=0, mqtt_user="", mqtt_pass="", mqtt_prefix="t", discovery_prefix="h",
                  device_name="d", data_dir=tmp_path, lookahead=3, history=2, no_repeat_last=3,
                  bumpers=BumperSettings(every_min=2, every_max=2), match=MatchSettings())

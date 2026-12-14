@@ -54,7 +54,7 @@ BUTTONS = {
 # Usable without the playback Kodi: they work on the library (headless Kodi, NAS, scraper host)
 LIBRARY_ENTITIES = {"refresh", "scan", "scraper", "scraper_status", "search", "coverage", "song_info",
                     "tv_search", "tv_show", "tv_season", "tv_in_channel", "tv_remove", "tv_clear",
-                    "tv_channel_shows"}
+                    "tv_channel_shows", "player"}
 
 
 class DynSelect:
@@ -71,7 +71,7 @@ class DynSelect:
 
     @property
     def options(self) -> list[str]:
-        return [self.placeholder, *self.map]
+        return [self.placeholder, *self.map] if self.placeholder else list(self.map)
 
     def label_of(self, key: int | None) -> str:
         return next((label for label, k in self.map.items() if k == key), self.placeholder)
@@ -91,6 +91,7 @@ class HAMqtt:
             DynSelect("tv_season", "Season", "mdi:folder-play-outline", TV_SEASON_PLACEHOLDER),
             DynSelect("tv_episode", "Episode", "mdi:play-box-outline", TV_EPISODE_PLACEHOLDER),
             DynSelect("tv_remove", "Remove from TV channel", "mdi:playlist-minus", TV_REMOVE_PLACEHOLDER),
+            DynSelect("player", "Player", "mdi:television-speaker", ""),
         )}
         self._tasks: set[asyncio.Task] = set()
         self._art_published = -1
@@ -154,6 +155,7 @@ class HAMqtt:
         self.sel["tv_episode"].set([(f"{ep.code} · {ep.title}{' ✓' if ep.playcount else ''}", ep.episodeid)
                                     for ep in eps])
         self.sel["tv_remove"].set([(tv.shows[sid].label, sid) for sid in e.tv_channel if sid in tv.shows])
+        self.sel["player"].set(e.players.pairs())
 
     def _select_discovery(self, d: DynSelect) -> tuple[str, dict]:
         return (f"{self.s.discovery_prefix}/select/{NODE}/{d.key}/config", {
@@ -282,6 +284,12 @@ class HAMqtt:
              "year": e.videos[vid].year}
             for i, vid in enumerate(self.sel["search_results"].map.values(), 1)]})
         await self._pub(self.t("up_next"), UP_NEXT_PLACEHOLDER)
+        await self._pub(self.t("player"), self.sel["player"].label_of(e.player_host))
+        await self._pub(self.t("player/attributes"), {
+            "host": e.player_host, "connected": e.kodi_connected,
+            "players": [{"name": p.name, "host": p.host, "registered": not p.static,
+                         "last_seen": _iso(p.last_seen) if p.last_seen else None, "problem": p.problem or None}
+                        for p in e.players.by_host.values()]})
         await self._publish_tv()
         sc = e.scraper
         await self._pub(self.t("scraper"), sc.status if sc.configured or sc.status != "idle" else "not configured")
@@ -310,7 +318,8 @@ class HAMqtt:
         else:
             text = "—"
         await self._pub(self.t("now_playing"), text[:250])
-        await self._pub(self.t("now_playing/attributes"), {**np, "playing_mix": e.playing_mix, "mode": e.mode})
+        await self._pub(self.t("now_playing/attributes"), {**np, "playing_mix": e.playing_mix, "mode": e.mode,
+                                                                  "player": e.player.name})
 
         mix = e.mixes.get(e.selected_mix or "")
         attrs: dict = {"mixes": len(e.mixes), "videos_in_kodi": len(e.videos),
@@ -441,6 +450,11 @@ class HAMqtt:
             sid = self.sel["tv_remove"].map.get(payload)
             if sid is not None:
                 self._run(e.set_in_channel(False, sid))
+        elif topic == self.t("player/set"):
+            host = self.sel["player"].map.get(payload)
+            if host is not None:
+                log.info("Player: %s", payload)
+                self._run(e.select_player(host))
         elif topic == self.t("tv_in_channel/set"):
             self._run(e.set_in_channel(payload.upper() == "ON"))
 

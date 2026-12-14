@@ -12,6 +12,7 @@ services:
       MA_URL: ${MA_URL:-https://music.example.net}
       MA_TOKEN: ${MA_TOKEN}
       KODI_HOST: ${KODI_HOST:-192.168.1.30}
+      KODI_NAME: ${KODI_NAME:-Kodi}       # how that Kodi is listed in the Player select
       KODI_PORT: ${KODI_PORT:-8080}
       KODI_WS_PORT: ${KODI_WS_PORT:-9090}
       KODI_USER: ${KODI_USER:-}
