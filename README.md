@@ -14,6 +14,9 @@ Home Assistant as one MQTT device.
 *The song caption, drawn by the jukebox in the font of your choice and slid in by the Kodi add-on
 (mock-up over a made-up background).*
 
+Setting it up with an AI agent? Point it at [`SETUP-AGENT.md`](SETUP-AGENT.md): step-by-step setup
+that asks you only what it cannot find out itself.
+
 ## How it works
 
 1. Reads the Music Assistant playlists (HTTP API, long-lived token).
