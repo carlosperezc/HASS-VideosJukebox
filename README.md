@@ -5,6 +5,29 @@ in random order, with optional MTV-style bumpers between videos and an MTV-style
 Also plays TV episodes: a random "TV channel" of chosen shows, or a show from a chosen episode. No user interface: it shows up in
 Home Assistant as one MQTT device.
 
+## Requirements
+
+**Required**
+
+- **Docker** on a Linux machine on the same network (the jukebox runs as one container; Python 3.13
+  and its packages are in the image).
+- **Kodi 20 or later** (tested on 22) with music videos in its library, and with Settings > Services >
+  Control > *Allow remote control via HTTP* and *Allow remote control from applications on other
+  systems* turned on (JSON-RPC on port 8080, notifications on 9090).
+- **Music Assistant**, whose playlists choose the songs, and a long-lived access token for it.
+- **Home Assistant** with the **MQTT** integration, and the MQTT broker it uses.
+
+**Optional**
+
+- The **Kodi add-on** from `kodi-addon/` on each Kodi: MTV-style song captions, and the Kodi shows up
+  as a player in Home Assistant. Without it, a plain Kodi notification shows the song.
+- A **second, always-on Kodi** on the same MySQL/MariaDB library, so the library stays readable
+  while the playback Kodi is off.
+- A **caption font** (`.otf`/`.ttf`) of your own, e.g. Kabel Black for the MTV look.
+- **TV shows** in the Kodi library, for the TV page.
+- A folder of short **bumper** clips, reachable both by Kodi and by the container.
+- A **video scraper** script on another host, run over SSH by the "Run video scraper" button.
+
 | Music videos | TV shows |
 |---|---|
 | ![The Jukebox page in Home Assistant](docs/images/dashboard-music.png) | ![The TV page in Home Assistant](docs/images/dashboard-tv.png) |
