@@ -1,0 +1,24 @@
+# Script used by the dashboard's Quick start buttons. Create it in Settings > Automations & scenes >
+# Scripts > Add script > Create new script, then ⋮ > Edit in YAML, paste this and save it with the
+# entity ID script.jukebox_play_mix.
+alias: 'Jukebox: play mix'
+description: Select a Music Video Jukebox mix and start playing it. Used by the Quick start buttons on the Jukebox dashboard.
+icon: mdi:playlist-play
+mode: restart
+fields:
+  mix:
+    name: Mix
+    description: Mix name, as listed in select.jukebox_mix
+    required: true
+    example: 80s
+    selector:
+      text: {}
+sequence:
+- action: select.select_option
+  target:
+    entity_id: select.jukebox_mix
+  data:
+    option: '{{ mix }}'
+- action: button.press
+  target:
+    entity_id: button.jukebox_play

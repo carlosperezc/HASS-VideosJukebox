@@ -1,0 +1,785 @@
+# MV Jukebox dashboard for Home Assistant: a "Jukebox" page (music videos) and a "TV" page.
+# How to use it: see "Home Assistant dashboard" in README.md. The Quick start buttons call
+# script.jukebox_play_mix (script-jukebox-play-mix.yaml) with mix names from config.example.yaml:
+# change them to the names of your own mixes.
+views:
+- title: Jukebox
+  path: jukebox
+  icon: mdi:television-classic
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    column_span: 2
+    cards:
+    - type: heading
+      heading: Now playing
+      icon: mdi:television-classic
+      heading_style: title
+      badges:
+      - type: entity
+        entity: sensor.jukebox_state
+        show_state: true
+        show_icon: true
+      - type: entity
+        entity: switch.jukebox_bumpers
+        show_state: true
+        show_icon: true
+        color: purple
+        tap_action:
+          action: toggle
+      - type: entity
+        entity: switch.jukebox_song_info
+        show_state: true
+        show_icon: true
+        color: amber
+        tap_action:
+          action: toggle
+    - type: markdown
+      grid_options:
+        columns: full
+      content: |-
+        {% set st = states('sensor.jukebox_state') %}
+        {% set np = 'sensor.jukebox_now_playing' %}
+        {% if st in ['playing', 'paused'] %}
+        {% set kind = state_attr(np, 'kind') %}
+        {% if kind == 'bumper' %}
+        ## 📺 TV break
+        *{{ state_attr(np, 'title') }}*
+        {% elif kind == 'episode' %}
+        ## {{ state_attr(np, 'show') }}
+        ### {{ state_attr(np, 'code') }} · {{ state_attr(np, 'title') }}
+        {{ '📡 TV channel' if state_attr(np, 'tv_mode') == 'channel' else '▶ Episodes in order' }}{% if st == 'paused' %} · ⏸ paused{% endif %}
+        {% else %}
+        ## {{ state_attr(np, 'title') }}
+        ### {{ state_attr(np, 'artist') }}{% if state_attr(np, 'year') %} · {{ state_attr(np, 'year') }}{% endif %}
+        Mix **{{ state_attr(np, 'playing_mix') }}**{% if st == 'paused' %} · ⏸ paused{% endif %}{% if is_state('switch.jukebox_bumpers', 'on') %} · TV bumpers on{% endif %}{% if is_state('switch.jukebox_song_info', 'on') %} · song info on{% endif %}
+        {% endif %}
+        {% elif st == 'unavailable' %}
+        ## {{ states('select.jukebox_player') }} is not reachable
+        Start Kodi there, then press Play, or pick another player below.
+        {% else %}
+        ## Jukebox is idle
+        Pick a mix below, or press Play to start **{{ states('select.jukebox_mix') }}**. TV shows are on the TV page.
+        {% endif %}
+    - type: tile
+      entity: select.jukebox_player
+      name: Player
+      icon: mdi:television-speaker
+      color: cyan
+      features:
+      - type: select-options
+      features_position: inline
+      grid_options:
+        columns: 12
+    - type: grid
+      columns: 5
+      square: false
+      grid_options:
+        columns: full
+      cards:
+      - type: button
+        entity: button.jukebox_previous
+        name: Previous
+        icon: mdi:skip-previous
+        show_state: false
+        icon_height: 40px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_previous
+      - type: button
+        entity: button.jukebox_play
+        name: Play
+        icon: mdi:play
+        show_state: false
+        icon_height: 40px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_play
+      - type: button
+        entity: button.jukebox_pause
+        name: Pause
+        icon: mdi:pause
+        show_state: false
+        icon_height: 40px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_pause
+      - type: button
+        entity: button.jukebox_stop
+        name: Stop
+        icon: mdi:stop
+        show_state: false
+        icon_height: 40px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_stop
+      - type: button
+        entity: button.jukebox_next
+        name: Next
+        icon: mdi:skip-next
+        show_state: false
+        icon_height: 40px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_next
+    - type: heading
+      heading: Up next
+      heading_style: subtitle
+      icon: mdi:playlist-play
+    - type: tile
+      entity: select.jukebox_up_next
+      name: Jump to
+      icon: mdi:playlist-play
+      features:
+      - type: select-options
+      grid_options:
+        columns: full
+      hide_state: true
+    - type: markdown
+      grid_options:
+        columns: full
+      content: |-
+        {% set q = state_attr('select.jukebox_up_next', 'queue') or [] %}
+        {% if q %}
+        {% for v in q[:10] %}{{ v.n }}. **{{ v.title }}** · {{ v.artist }}{% if v.year %} ({{ v.year }}){% endif %}
+        {% endfor %}{% if q | length > 10 %}<small>… {{ q | length - 10 }} more in the Jump to list</small>{% endif %}
+        {% else %}
+        <small>The queue appears here while the jukebox is playing.</small>
+        {% endif %}
+  - type: grid
+    cards:
+    - type: heading
+      heading: Mix
+      icon: mdi:playlist-music
+    - type: tile
+      entity: select.jukebox_mix
+      name: Mix
+      icon: mdi:playlist-music
+      features:
+      - type: select-options
+      grid_options:
+        columns: 12
+    - type: tile
+      entity: switch.jukebox_bumpers
+      name: TV bumpers
+      icon: mdi:television-classic
+      color: purple
+      tap_action:
+        action: toggle
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: switch.jukebox_song_info
+      name: Song info
+      icon: mdi:card-text-outline
+      color: amber
+      tap_action:
+        action: toggle
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: button.jukebox_reshuffle
+      name: Reshuffle
+      icon: mdi:shuffle-variant
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: button.press
+        target:
+          entity_id: button.jukebox_reshuffle
+      grid_options:
+        columns: 12
+    - type: heading
+      heading: Quick start
+      heading_style: subtitle
+      icon: mdi:play-box-multiple
+    - type: shortcut
+      label: 80s
+      icon: mdi:cassette
+      color: pink
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 80s
+    - type: shortcut
+      label: 90s
+      icon: mdi:album
+      color: teal
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 90s
+    - type: shortcut
+      label: 2000s
+      icon: mdi:disc
+      color: orange
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 2000s
+    - type: shortcut
+      label: 2000s to today
+      icon: mdi:music-note
+      color: blue
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 2000s to today
+    - type: shortcut
+      label: 80s + 90s
+      icon: mdi:cassette
+      color: deep-purple
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 80s + 90s
+    - type: shortcut
+      label: All decades
+      icon: mdi:infinity
+      color: red
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: All decades
+    - type: shortcut
+      label: Rock
+      icon: mdi:guitar-electric
+      color: amber
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: Rock
+    - type: shortcut
+      label: Latino
+      icon: mdi:guitar-acoustic
+      color: green
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: Latino
+    - type: heading
+      heading: Explore all of Kodi
+      heading_style: subtitle
+      icon: mdi:compass-outline
+    - type: shortcut
+      label: New videos
+      icon: mdi:new-box
+      color: light-green
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 'Kodi: New videos'
+    - type: shortcut
+      label: Never played
+      icon: mdi:eye-off-outline
+      color: indigo
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 'Kodi: Never played'
+    - type: shortcut
+      label: Recently played
+      icon: mdi:history
+      color: cyan
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 'Kodi: Recently played'
+    - type: shortcut
+      label: Most played
+      icon: mdi:fire
+      color: deep-orange
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 'Kodi: Most played'
+    - type: shortcut
+      label: Kodi 80s
+      icon: mdi:cassette
+      color: pink
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 'Kodi: 80s'
+    - type: shortcut
+      label: Kodi 90s
+      icon: mdi:album
+      color: teal
+      grid_options:
+        columns: 6
+      tap_action:
+        action: perform-action
+        perform_action: script.jukebox_play_mix
+        data:
+          mix: 'Kodi: 90s'
+  - type: grid
+    cards:
+    - type: heading
+      heading: Search
+      icon: mdi:magnify
+    - type: entities
+      entities:
+      - entity: text.jukebox_search
+        name: Artist or title
+        icon: mdi:magnify
+      grid_options:
+        columns: 12
+    - type: tile
+      entity: select.jukebox_search_results
+      name: Play a result
+      icon: mdi:text-search
+      features:
+      - type: select-options
+      grid_options:
+        columns: 12
+      hide_state: true
+    - type: markdown
+      grid_options:
+        columns: 12
+      content: |-
+        {% set q = state_attr('select.jukebox_search_results', 'query') %}
+        {% set r = state_attr('select.jukebox_search_results', 'results') or [] %}
+        {% if q %}
+        **{{ r | length }}{% if r | length == 25 %}+{% endif %} result{{ '' if r | length == 1 else 's' }}** for “{{ q }}”{% if r | length == 25 %} <small>(first 25: add a word to narrow it)</small>{% endif %}
+
+        {% for v in r[:12] %}{{ v.n }}. **{{ v.title }}** · {{ v.artist }}{% if v.year %} ({{ v.year }}){% endif %}
+        {% endfor %}{% if r | length > 12 %}<small>… {{ r | length - 12 }} more in the list above</small>{% endif %}
+        {% else %}
+        <small>Type an artist or a title (or part of one) and press Enter, then pick a result to play it.</small>
+        {% endif %}
+  - type: grid
+    cards:
+    - type: heading
+      heading: Library
+      icon: mdi:filmstrip-box-multiple
+    - type: tile
+      entity: sensor.jukebox_coverage
+      name: Songs with a video
+      icon: mdi:percent
+      features:
+      - type: bar-gauge
+        min: 0
+        max: 100
+      grid_options:
+        columns: 12
+    - type: markdown
+      grid_options:
+        columns: 12
+      content: |-
+        {% set a = states.sensor.jukebox_coverage.attributes %}
+        {% if a.source == 'kodi' %}**{{ a.mix }}**: {{ a.videos }} videos · {{ a.description }}{% else %}**{{ a.mix }}**: {{ a.videos }} videos for {{ a.tracks }} songs ({{ a.missing_count }} without a video){% endif %}
+
+        <small>{{ a.videos_in_kodi }} music videos in Kodi · {{ a.mixes }} mixes · {{ a.bumper_files }} bumpers</small>
+        {% if a.missing_count %}
+        <details><summary>Songs with no video</summary>
+
+        {% for s in a.missing_sample %}- {{ s }}
+        {% endfor %}{% if a.missing_count > a.missing_sample | length %}- … and {{ a.missing_count - a.missing_sample | length }} more (see /data/missing/)
+        {% endif %}
+        </details>
+        {% endif %}
+    - type: tile
+      entity: button.jukebox_refresh
+      name: Refresh library
+      icon: mdi:refresh
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: button.press
+        target:
+          entity_id: button.jukebox_refresh
+        confirmation:
+          text: Re-read Music Assistant playlists and the Kodi library?
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: button.jukebox_scan
+      name: Scan for new videos
+      icon: mdi:folder-search-outline
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: button.press
+        target:
+          entity_id: button.jukebox_scan
+        confirmation:
+          text: Ask Kodi to scan the music videos folder for new videos, then refresh the mixes?
+      grid_options:
+        columns: 6
+    - type: heading
+      heading: New videos
+      heading_style: subtitle
+      icon: mdi:download-box-outline
+    - type: tile
+      entity: button.jukebox_scraper
+      name: Run video scraper
+      icon: mdi:download-box-outline
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: button.press
+        target:
+          entity_id: button.jukebox_scraper
+        confirmation:
+          text: Run the video scraper? It files new videos into Kodi, then the jukebox scans Kodi for them.
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: sensor.jukebox_scraper_status
+      name: Scraper
+      icon: mdi:download-box-outline
+      grid_options:
+        columns: 6
+    - type: markdown
+      grid_options:
+        columns: 12
+      content: |-
+        {% set e = 'sensor.jukebox_scraper_status' %}
+        {% set st = states(e) %}
+        {% set a = states[e].attributes if states[e] else {} %}
+        {% if st == 'running' %}**Running** since {{ as_timestamp(a.started) | timestamp_custom('%H:%M') }}
+        {% elif st in ['ok', 'failed', 'busy'] and a.finished %}**Last run** {{ as_timestamp(a.finished) | timestamp_custom('%b %-d, %H:%M') }} · {{ {'ok': 'finished', 'failed': 'failed (exit ' ~ a.exit_code ~ ')', 'busy': 'skipped: already running'}[st] }} · {{ (a.duration_s // 60) | int }} min
+        {% elif st == 'not configured' %}<small>Scraper not set up yet.</small>
+        {% else %}<small>Not run yet.</small>
+        {% endif %}
+        {% if a.last_lines %}
+        <details><summary>Last output</summary>
+
+        <pre>{% for l in a.last_lines %}{{ l }}
+        {% endfor %}</pre>
+        </details>
+        {% endif %}
+- title: TV
+  path: tv
+  icon: mdi:television-box
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    column_span: 1
+    cards:
+    - type: heading
+      heading: Now playing
+      icon: mdi:television-play
+      heading_style: title
+      badges:
+      - type: entity
+        entity: sensor.jukebox_state
+        show_state: true
+        show_icon: true
+    - type: picture-entity
+      entity: image.jukebox_artwork
+      show_name: false
+      show_state: false
+      tap_action:
+        action: none
+      hold_action:
+        action: none
+      grid_options:
+        columns: full
+      visibility:
+      - condition: state
+        entity: sensor.jukebox_state
+        state:
+        - playing
+        - paused
+    - type: markdown
+      grid_options:
+        columns: full
+      content: |-
+        {% set st = states('sensor.jukebox_state') %}
+        {% set np = 'sensor.jukebox_now_playing' %}
+        {% if st in ['playing', 'paused'] and state_attr(np, 'kind') == 'episode' %}
+        ## {{ state_attr(np, 'show') }}
+        ### {{ state_attr(np, 'code') }} · {{ state_attr(np, 'title') }}
+        {{ '📡 TV channel' if state_attr(np, 'tv_mode') == 'channel' else '▶ Episodes in order' }}{% if st == 'paused' %} · ⏸ paused{% endif %}
+        {% elif st in ['playing', 'paused'] %}
+        **Music videos:** {{ states(np) }}
+        {% elif st == 'unavailable' %}
+        ## {{ states('select.jukebox_player') }} is not reachable
+        Start Kodi there, or pick another player below.
+        {% else %}
+        ## Nothing on
+        Pick an episode, or press **Play TV channel**.
+        {% endif %}
+    - type: tile
+      entity: select.jukebox_player
+      name: Player
+      icon: mdi:television-speaker
+      color: cyan
+      features:
+      - type: select-options
+      features_position: inline
+      grid_options:
+        columns: 12
+    - type: grid
+      columns: 5
+      square: false
+      grid_options:
+        columns: full
+      cards:
+      - type: button
+        entity: button.jukebox_previous
+        name: Previous
+        icon: mdi:skip-previous
+        show_state: false
+        icon_height: 36px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_previous
+      - type: button
+        entity: button.jukebox_play
+        name: Play
+        icon: mdi:play
+        show_state: false
+        icon_height: 36px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_play
+      - type: button
+        entity: button.jukebox_pause
+        name: Pause
+        icon: mdi:pause
+        show_state: false
+        icon_height: 36px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_pause
+      - type: button
+        entity: button.jukebox_stop
+        name: Stop
+        icon: mdi:stop
+        show_state: false
+        icon_height: 36px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_stop
+      - type: button
+        entity: button.jukebox_next
+        name: Next
+        icon: mdi:skip-next
+        show_state: false
+        icon_height: 36px
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.jukebox_next
+    - type: heading
+      heading: Up next
+      heading_style: subtitle
+      icon: mdi:playlist-play
+    - type: tile
+      entity: select.jukebox_up_next
+      name: Jump to
+      icon: mdi:playlist-play
+      features:
+      - type: select-options
+      grid_options:
+        columns: full
+      hide_state: true
+    - type: markdown
+      grid_options:
+        columns: full
+      content: |-
+        {% set q = state_attr('select.jukebox_up_next', 'queue') or [] %}
+        {% if q %}
+        {% for v in q[:8] %}{{ v.n }}. **{{ v.artist }}** · {{ v.title }}
+        {% endfor %}
+        {% else %}
+        <small>The queue appears here while something is playing.</small>
+        {% endif %}
+  - type: grid
+    cards:
+    - type: heading
+      heading: Browse shows
+      icon: mdi:television-box
+    - type: entities
+      entities:
+      - entity: text.jukebox_tv_search
+        name: Find a show
+        icon: mdi:magnify
+      grid_options:
+        columns: 12
+    - type: tile
+      entity: select.jukebox_tv_show
+      name: Show
+      icon: mdi:television-box
+      features:
+      - type: select-options
+      grid_options:
+        columns: 12
+    - type: tile
+      entity: select.jukebox_tv_season
+      name: Season
+      icon: mdi:folder-play-outline
+      features:
+      - type: select-options
+      grid_options:
+        columns: 12
+    - type: tile
+      entity: select.jukebox_tv_episode
+      name: Play an episode
+      icon: mdi:play-box-outline
+      features:
+      - type: select-options
+      grid_options:
+        columns: 12
+      hide_state: true
+    - type: markdown
+      grid_options:
+        columns: 12
+      content: |-
+        {% set a = states.select.jukebox_tv_season.attributes if states.select.jukebox_tv_season else {} %}
+        {% set s = states.select.jukebox_tv_show.attributes if states.select.jukebox_tv_show else {} %}
+        {% if a.show %}
+        **{{ a.show }}**{% if a.year %} ({{ a.year }}){% endif %} · {{ a.episodes }} episodes, {{ a.watched }} watched{% if a.in_channel %} · 📡 in the TV channel{% endif %}
+        {% set e = state_attr('select.jukebox_tv_episode', 'episodes') or [] %}
+        {% if e %}
+        <details><summary>Episodes of this season</summary>
+
+        {% for x in e %}- {{ x.code }} · {{ x.title }}{% if x.watched %} ✓{% endif %}
+        {% endfor %}</details>
+        {% endif %}
+        {% else %}
+        <small>{% if s.query %}{{ s.listed }} shows match “{{ s.query }}”. {% else %}{{ s.shows_in_kodi }} shows in Kodi. {% endif %}Type part of a title and press Enter to narrow the list, pick a show, a season, then an episode: it plays, followed by the next ones.</small>
+        {% endif %}
+    - type: tile
+      entity: switch.jukebox_tv_in_channel
+      name: In TV channel
+      icon: mdi:television-play
+      color: indigo
+      tap_action:
+        action: toggle
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: button.jukebox_tv_shuffle_show
+      name: Shuffle this show
+      icon: mdi:shuffle
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: button.press
+        target:
+          entity_id: button.jukebox_tv_shuffle_show
+      grid_options:
+        columns: 6
+  - type: grid
+    cards:
+    - type: heading
+      heading: TV channel
+      icon: mdi:antenna
+      badges:
+      - type: entity
+        entity: sensor.jukebox_tv_channel_shows
+        show_state: true
+        show_icon: true
+        color: indigo
+    - type: tile
+      entity: button.jukebox_tv_channel
+      name: Play TV channel
+      icon: mdi:television-play
+      color: indigo
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: button.press
+        target:
+          entity_id: button.jukebox_tv_channel
+      grid_options:
+        columns: 12
+    - type: markdown
+      grid_options:
+        columns: 12
+      content: |-
+        {% set a = states.sensor.jukebox_tv_channel_shows.attributes if states.sensor.jukebox_tv_channel_shows else {} %}
+        {% set shows = a.shows or [] %}
+        {% if shows %}
+        {% for s in shows %}- **{{ s.title }}** <small>{{ s.episodes }} episodes</small>
+        {% endfor %}
+        <small>{{ a.episodes }} episodes in all. Random episodes, every show gets the same airtime.{% if a.on_air %} 📡 On air now.{% endif %}</small>
+        {% else %}
+        <small>The channel is empty. Browse to a show and turn on **In TV channel**, for as many shows as you like.</small>
+        {% endif %}
+    - type: tile
+      entity: select.jukebox_tv_remove
+      name: Take a show out
+      icon: mdi:playlist-minus
+      features:
+      - type: select-options
+      grid_options:
+        columns: 12
+      hide_state: true
+    - type: tile
+      entity: button.jukebox_tv_clear
+      name: Clear TV channel
+      icon: mdi:playlist-remove
+      hide_state: true
+      tap_action:
+        action: perform-action
+        perform_action: button.press
+        target:
+          entity_id: button.jukebox_tv_clear
+        confirmation:
+          text: Take every show out of the TV channel?
+      grid_options:
+        columns: 12

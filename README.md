@@ -135,6 +135,25 @@ Home Assistant; the library still comes from the headless Kodi, or from `/data/l
 The full list of songs without a video is written to `/data/missing/<playlist>.txt`.
 To force or block a match, create `/data/overrides.yaml` (format at the top of `src/mvjukebox/matcher.py`).
 
+## Home Assistant dashboard
+
+`docs/homeassistant/` has the two pages shown above, ready to paste: a **Jukebox** page (music
+videos) and a **TV** page. The jukebox must be running first, so its entities (`*.jukebox_*`) exist.
+
+1. **Script for the Quick start buttons.** Settings > Automations & scenes > Scripts > **Add script**
+   > Create new script, then ⋮ > **Edit in YAML**, paste
+   [`script-jukebox-play-mix.yaml`](docs/homeassistant/script-jukebox-play-mix.yaml) and save. Check
+   that its entity ID is `script.jukebox_play_mix` (⋮ > Settings).
+2. **Dashboard.** Settings > Dashboards > **Add dashboard** > New dashboard from scratch, name it
+   e.g. "Jukebox". Open it, then ✏️ (edit) > ⋮ > **Raw configuration editor**, replace everything
+   with [`dashboard.yaml`](docs/homeassistant/dashboard.yaml) and save.
+3. **Your mixes.** The Quick start buttons use the mix names of `config.example.yaml` ("80s", "90s",
+   "Rock"...) and the default Kodi mixes ("Kodi: New videos"...). Edit their `label` and `mix` to
+   match the names in `select.jukebox_mix`, or delete the ones you do not need.
+
+The cards are all built in (sections view, tile, markdown, shortcut, picture-entity): nothing to
+install. If you renamed the jukebox entities in Home Assistant, search and replace `jukebox_` in both files.
+
 ## Settings (environment variables)
 
 | Variable | Default | |
