@@ -1,0 +1,79 @@
+# MV Jukebox configuration. Copy to /media/containerdata/mv-jukebox/config.yaml on the jukebox host.
+# Connection details (Music Assistant, Kodi, MQTT) come from the stack's environment variables.
+
+# Mixes: a name shown in Home Assistant -> the Music Assistant playlists it combines.
+# Duplicate videos are removed; the result is shuffled and loops forever.
+mixes:
+  "80s": ["80s Favorites"]
+  "90s": ["90s Favorites"]
+  "2000s": ["2000s favorites"]
+  "80s + 90s": ["80s Favorites", "90s Favorites"]
+  "90s + 2000s": ["90s Favorites", "2000s favorites"]
+  "80s to 2000s": ["80s Favorites", "90s Favorites", "2000s favorites"]
+  "2000s to today": ["2000s favorites", "2010s Favorites", "2020s favorites"]
+  "All decades": ["80s Favorites", "90s Favorites", "2000s favorites", "2010s Favorites", "2020s favorites"]
+  "Latino": ["pop latino", "PopLatino80s", "Rock Latino", "Guaracha"]
+  "Rock": ["RockPopAlt", "Rock Latino", "Queen", "beatles"]
+
+# Also offer every other Music Assistant playlist as its own mix (except the ones excluded below).
+expose_all_playlists: true
+exclude_playlists:          # shell-style patterns, case ignored
+  - "Infinite Mix*"
+  - "Random *"
+  - "500 Random*"
+  - "Recently *"
+  - "All favorited tracks"
+  - "play"
+
+# Kodi mixes: built from Kodi's own metadata, so they include videos that are in no Music
+# Assistant playlist. Leave this section out to get the defaults below; "kodi_mixes: {}" turns them off.
+# Keys (combined with AND): years [from, to], added_days, played_days, min_plays, max_plays,
+# artists [names], sort (newest | last_played | most_played | year), limit (needs sort).
+# Note: Kodi's music videos have no genres, so there is no genre filter.
+kodi_mixes:
+  "Kodi: New videos":       {sort: newest, limit: 100}
+  "Kodi: Recently played":  {sort: last_played, limit: 100}
+  "Kodi: Most played":      {sort: most_played, limit: 100}
+  "Kodi: Never played":     {max_plays: 0}
+  "Kodi: 70s":              {years: [1970, 1979]}
+  "Kodi: 80s":              {years: [1980, 1989]}
+  "Kodi: 90s":              {years: [1990, 1999]}
+  "Kodi: 2000s":            {years: [2000, 2009]}
+  "Kodi: 2010s":            {years: [2010, 2019]}
+  "Kodi: 2020s":            {years: [2020, 2029]}
+  # "Kodi: Added this month": {added_days: 30}
+  # "Kodi: Forgotten 80s":    {years: [1980, 1989], max_plays: 0}
+
+refresh_hours: 6            # re-read Music Assistant playlists and the Kodi library
+scan_before_refresh: true   # ...after asking Kodi to scan the music videos folder for new videos
+scan_directory: "smb://nas/MusicVideos/Kodi/"   # the music videos source, as Kodi sees it
+no_repeat_last: 25          # when a mix loops, these recent videos go to the back of the new shuffle
+lookahead: 3                # items queued ahead in Kodi's video playlist
+history: 10                 # items kept behind (for Previous)
+
+matching:
+  artist_threshold: 85      # rapidfuzz score 0-100
+  title_threshold: 88
+
+bumpers:                    # "TV bumpers" switch in Home Assistant
+  enabled_default: false
+  local_dir: /bumpers                                       # folder as mounted in the container (listing only)
+  kodi_dir: "smb://nas/MusicVideos/MTV Bumpers/"  # the same folder as Kodi reaches it
+  every_min: 2              # a bumper after 2 to 4 videos
+  every_max: 4
+  max_full_seconds: 90      # shorter files play whole
+  clip_min_seconds: 20      # longer files (compilations): play a random 20-45 s slice
+  clip_max_seconds: 45
+
+song_info:                  # "Song info" switch in Home Assistant: MTV-style caption over each video
+  enabled_default: true
+  delay_seconds: 2          # shown this long after the video starts...
+  show_seconds: 5           # ...for this long
+  # font: /data/fonts/MTV.otf   # caption font (OTF/TTF); default: the first font file in /data/fonts.
+  #                             # Without one, the add-on uses the Kodi skin's font.
+  blur: 0.8                 # softens the caption text a little (0 = sharp)
+
+tv:                         # TV page: browse shows and the random TV channel
+  channel_block: 50         # episodes drawn at a time for the channel queue
+  max_options: 500          # shows listed at once in Home Assistant ("Find a show" narrows the list)
+  main_language: EN         # shows from other language folders (.../TVShowsES/...) are shown as "Title [ES]"

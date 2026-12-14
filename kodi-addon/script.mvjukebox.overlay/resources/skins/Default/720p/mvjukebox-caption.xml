@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- MV Jukebox caption: bottom-left over the video, slides in from the left edge and back out.
+     Window properties set by default.py: image (the caption PNG), or artist/title/year for the
+     skin-font fallback; label for test runs. The image's size is set in onInit. -->
+<window>
+  <defaultcontrol>1</defaultcontrol>
+  <zorder>3</zorder>
+  <animation type="WindowOpen" reversible="false">
+    <effect type="slide" start="-1300,0" end="0,0" time="600" tween="cubic" easing="out"/>
+  </animation>
+  <animation type="WindowClose" reversible="false">
+    <effect type="slide" start="0,0" end="-1300,0" time="500" tween="cubic" easing="in"/>
+  </animation>
+  <controls>
+    <control type="button" id="1">
+      <left>-20</left><top>-20</top><width>1</width><height>1</height>
+      <texturefocus/><texturenofocus/>
+    </control>
+    <control type="image" id="10">
+      <left>43</left><top>451</top><width>559</width><height>206</height>
+      <aspectratio>stretch</aspectratio>
+      <texture background="true">$INFO[Window.Property(image)]</texture>
+      <visible>!String.IsEmpty(Window.Property(image))</visible>
+    </control>
+    <control type="grouplist" id="20">
+      <left>53</left><top>420</top><width>1000</width><height>230</height>
+      <orientation>vertical</orientation>
+      <align>bottom</align>
+      <itemgap>0</itemgap>
+      <usecontrolcoords>true</usecontrolcoords>
+      <visible>String.IsEmpty(Window.Property(image))</visible>
+      <control type="label">
+        <width>1000</width><height>42</height>
+        <font>font37</font><textcolor>FFFFFFFF</textcolor><shadowcolor>C0000000</shadowcolor>
+        <label>$INFO[Window.Property(artist)]</label>
+        <visible>!String.IsEmpty(Window.Property(artist))</visible>
+      </control>
+      <control type="label">
+        <width>1000</width><height>36</height>
+        <font>font30_title</font><textcolor>FFFFFFFF</textcolor><shadowcolor>C0000000</shadowcolor>
+        <label>$INFO[Window.Property(title)]</label>
+        <visible>!String.IsEmpty(Window.Property(title))</visible>
+      </control>
+      <control type="label">
+        <width>1000</width><height>32</height>
+        <font>font27</font><textcolor>FFFFFFFF</textcolor><shadowcolor>C0000000</shadowcolor>
+        <label>$INFO[Window.Property(year)]</label>
+        <visible>!String.IsEmpty(Window.Property(year))</visible>
+      </control>
+    </control>
+    <control type="label" id="30">
+      <left>43</left><top>400</top><width>800</width><height>30</height>
+      <font>font13</font><textcolor>FFFFFF00</textcolor>
+      <label>$INFO[Window.Property(label)]</label>
+    </control>
+  </controls>
+</window>

@@ -1,0 +1,38 @@
+# Portainer stack "mv-jukebox" on the jukebox host (192.168.1.20).
+# Build the image on that host first:  docker build -t mv-jukebox:latest /home/mediauser/mv-jukebox
+# Then paste this file into Portainer > Stacks > Add stack, and set the variables below under
+# "Environment variables" (MA_TOKEN, MQTT_USER, MQTT_PASS).
+services:
+  mv-jukebox:
+    image: mv-jukebox:latest
+    container_name: mv-jukebox
+    restart: unless-stopped
+    user: "1000:1000"   # mediauser, owner of /media/containerdata/mv-jukebox
+    environment:
+      MA_URL: ${MA_URL:-https://music.example.net}
+      MA_TOKEN: ${MA_TOKEN}
+      KODI_HOST: ${KODI_HOST:-192.168.1.30}
+      KODI_PORT: ${KODI_PORT:-8080}
+      KODI_WS_PORT: ${KODI_WS_PORT:-9090}
+      KODI_USER: ${KODI_USER:-}
+      KODI_PASS: ${KODI_PASS:-}
+      # Read the library from the always-on headless Kodi (same MySQL library, same IDs),
+      # so the jukebox keeps its library while the Xbox is off.
+      KODI_LIBRARY_HOST: ${KODI_LIBRARY_HOST:-192.168.1.40}
+      KODI_LIBRARY_PORT: ${KODI_LIBRARY_PORT:-8083}
+      # Runs runscrapper.sh on the Docker server (key /data/ssh/scraper_ed25519, forced command there)
+      SCRAPER_SSH: ${SCRAPER_SSH:-mediauser@192.168.1.40}
+      MQTT_HOST: ${MQTT_HOST:-192.168.1.50}   # the broker Home Assistant uses
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASS: ${MQTT_PASS}
+      # Song info captions drawn with the font in /data/fonts, downloaded by the Xbox Kodi from here
+      CAPTION_URL: ${CAPTION_URL:-http://192.168.1.20:8199}
+      CAPTION_PORT: ${CAPTION_PORT:-8199}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      TZ: ${TZ:-Etc/UTC}
+    ports:
+      - "8199:8199"     # song info captions (see CAPTION_URL)
+    volumes:
+      - /media/containerdata/mv-jukebox:/data
+      - "/mnt/nas/MusicVideos/MTV Bumpers:/bumpers:ro"

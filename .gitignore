@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.env
+
+# commercial fonts: never publish (put your own in /data/fonts)
+*.otf
+*.ttf
+# built add-on packages (python kodi-addon/build.py)
+kodi-addon/*.zip
