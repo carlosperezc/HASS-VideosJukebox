@@ -1,0 +1,500 @@
+"""The Stream Deck + as a Music Assistant remote, one speaker at a time.
+
+Music page
+  keys    [cover: play/pause] [prev] [play/pause] [next]
+          [speaker: pick]     [shuffle] [repeat] [like]
+  dial 1  volume (push: mute)          dial 2  seek (push: play/pause)
+  dial 3  scroll the queue (push: jump to it)
+  dial 4  scroll the playlists (push: play it, hold: add the current track to it)
+  strip   now playing + progress | queue | playlists; tap zones 1-2 = play/pause, 3/4 = like pushing dial 3/4
+
+Speakers page (from the speaker key)
+  keys 0-5 the speakers, 6 more (if any), 7 back. Picking one moves the music there if it was playing.
+
+Hardware-free: the surface (real deck or a fake in tests) gets PIL images; events come in through
+key() / dial_turn() / dial_push() / touch().
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from PIL import Image
+
+from mvpi.panel import Fonts
+
+from . import ui
+from .ma import MaError, MusicAssistant, elapsed
+
+log = logging.getLogger("mvdeck")
+
+HOLD_S = 0.8          # dial 4 held this long = add to playlist
+BROWSE_S = 8          # a scrolled queue/playlist cursor goes back after this
+OVER_S = 2            # volume/seek overlay stays this long after the last turn
+
+
+class Surface(Protocol):
+    def set_key(self, i: int, img: Image.Image) -> None: ...
+    def set_strip(self, img: Image.Image) -> None: ...
+    def set_brightness(self, pct: int) -> None: ...
+
+
+@dataclass
+class Config:
+    ma_url: str = "http://music-assistant.local:8095"
+    players: list[str] = field(default_factory=list)   # names or ids offered (empty = all available)
+    default_player: str = ""                           # before one is picked (e.g. "Bar screen")
+    brightness: int = 70
+    dim_brightness: int = 10
+    dim_after_s: int = 300                             # idle and nothing playing
+    poll_s: float = 1.0
+    state_file: str = "/var/lib/mvdeck/state.json"
+    volume_step: int = 2
+    seek_step: int = 5
+
+
+class Controller:
+    def __init__(self, cfg: Config, ma: MusicAssistant, surface: Surface, fonts: Fonts):
+        self.cfg, self.ma, self.surface, self.fonts = cfg, ma, surface, fonts
+        self.page = "music"
+        self.spk_page = 0
+        self.player: str | None = None
+        self.players: list[dict] = []
+        self.q: dict = {}
+        self.pl: dict = {}                 # the selected player's entry from players/all
+        self.error: str | None = None
+        self.msg: tuple[str, float] | None = None
+        self.touched = time.time()
+        self.fav: dict[str, tuple[bool, float]] = {}
+        # dial state
+        self.vol_target: int | None = None
+        self.vol_at = 0.0
+        self.seek_target: float | None = None
+        self.seek_at = 0.0
+        self.qcur: int | None = None
+        self.qcur_at = 0.0
+        self.qcur_item: dict | None = None
+        self.next_item: dict | None = None
+        self.lcur: int | None = None
+        self.lcur_at = 0.0
+        self.lists: list[dict] = []
+        self.push4_at: float | None = None
+        # drawing
+        self.sent: dict = {}
+        self.cover_url: str | None = None
+        self.cover: bytes | None = None
+        self.brightness: int | None = None
+        self._wake = asyncio.Event()
+        self._tasks: set[asyncio.Task] = set()
+        self._load()
+
+    # ---------------------------------------------------------------- state file
+    def _load(self):
+        try:
+            with open(self.cfg.state_file) as f:
+                self.player = json.load(f).get("player")
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def _save(self):
+        try:
+            with open(self.cfg.state_file, "w") as f:
+                json.dump({"player": self.player}, f)
+        except OSError as e:
+            log.warning("cannot save %s: %s", self.cfg.state_file, e)
+
+    # ---------------------------------------------------------------- reading
+    def _pick(self) -> dict | None:
+        for want in (self.player, self.cfg.default_player):
+            if want:
+                p = next((p for p in self.players if want in (p.get("player_id"), p["_name"])), None)
+                if p:
+                    return p
+        return self.players[0] if self.players else None
+
+    @property
+    def pid(self) -> str | None:
+        return self.pl.get("player_id") if self.pl else None
+
+    @property
+    def qid(self) -> str | None:
+        return self.q.get("queue_id") or self.pid
+
+    async def refresh(self):
+        try:
+            self.players = await self.ma.players(self.cfg.players)
+            self.pl = self._pick() or {}
+            self.q = await self.ma.queue(self.pid) if self.pid else {}
+            ci = self.q.get("current_index")
+            if ci is not None and int(self.q.get("items") or 0) > ci + 1:
+                items = await self.ma.queue_items(self.qid, ci + 1, 1)
+                self.next_item = items[0] if items else None
+            else:
+                self.next_item = None
+            self.error = None
+        except MaError as e:
+            if self.error != str(e):
+                log.warning("%s", e)
+            self.error = str(e)
+        url = self.ma.image_url(self.q.get("current_item"), 240)
+        if url != self.cover_url:
+            self.cover_url = url
+            self.cover = await self.ma.fetch(url) if url else None
+
+    # ---------------------------------------------------------------- events (asyncio thread)
+    def _run(self, coro):
+        t = asyncio.ensure_future(self._guard(coro))
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+
+    async def _guard(self, coro):
+        try:
+            await coro
+        except MaError as e:
+            log.warning("%s", e)
+            self.say(str(e).split(":", 1)[-1].strip()[:60] or "Music Assistant error")
+        await self.refresh()
+        self.draw()
+
+    def say(self, text: str, secs: float = 3):
+        self.msg = (text, time.time() + secs)
+
+    def _touch(self):
+        self.touched = time.time()
+
+    def key(self, i: int, pressed: bool):
+        if not pressed:
+            return
+        self._touch()
+        if self.page == "speakers":
+            self._speaker_key(i)
+        else:
+            act = {0: self._play_pause, 1: self._prev, 2: self._play_pause, 3: self._next,
+                   5: self._shuffle, 6: self._repeat, 7: self._like}.get(i)
+            if i == 4:
+                self.page, self.spk_page = "speakers", 0
+            elif act:
+                self._run(act())
+        self.draw()
+
+    def dial_turn(self, i: int, steps: int):
+        self._touch()
+        now = time.time()
+        if i == 0:
+            base = self.vol_target if self.vol_target is not None else int(self.pl.get("volume_level") or 0)
+            self.vol_target = max(0, min(100, base + steps * self.cfg.volume_step))
+            self.vol_at = now
+            self._run(self._apply_volume(self.vol_target))
+        elif i == 1:
+            dur = self._dur()
+            base = self.seek_target if self.seek_target is not None else elapsed(self.q)
+            self.seek_target = max(0.0, min(float(dur or 1e9) - 1, base + steps * self.cfg.seek_step))
+            self.seek_at = now
+            self._run(self._apply_seek())
+        elif i == 2:
+            n = int(self.q.get("items") or 0)
+            if n:
+                base = self.qcur if self.qcur is not None else int(self.q.get("current_index") or 0)
+                self.qcur = max(0, min(n - 1, base + steps))
+                self.qcur_at = now
+                self._run(self._load_qcur(self.qcur))
+        elif i == 3:
+            self._run(self._scroll_lists(steps))
+        self.draw()
+
+    def dial_push(self, i: int, pressed: bool):
+        self._touch()
+        if i == 3:                         # play on release, add if held
+            if pressed:
+                self.push4_at = time.time()
+                return
+            held = self.push4_at is not None and time.time() - self.push4_at >= HOLD_S
+            self.push4_at = None
+            self._run(self._add_to_list() if held else self._play_list())
+            return
+        if not pressed:
+            return
+        if i == 0:
+            self._run(self._mute())
+        elif i == 1:
+            self._run(self._play_pause())
+        elif i == 2:
+            self._run(self._jump())
+
+    def touch(self, kind: str, x: int, y: int = 0):
+        """kind: short / long / drag. Zones 1-2 play/pause, 3 jump, 4 play (long: add)."""
+        self._touch()
+        zone = min(3, max(0, int(x) // ui.ZONE))
+        if self.page != "music":
+            return
+        if zone <= 1:
+            self._run(self._play_pause())
+        elif zone == 2:
+            self._run(self._jump())
+        else:
+            self._run(self._add_to_list() if kind == "long" else self._play_list())
+
+    # ---------------------------------------------------------------- actions
+    def _need(self):
+        if not self.pid:
+            raise MaError("no speaker available")
+
+    async def _play_pause(self):
+        self._need()
+        await self.ma("player_queues/play_pause", queue_id=self.qid)
+
+    async def _next(self):
+        self._need()
+        await self.ma("player_queues/next", queue_id=self.qid)
+
+    async def _prev(self):
+        self._need()
+        await self.ma("player_queues/previous", queue_id=self.qid)
+
+    async def _shuffle(self):
+        self._need()
+        await self.ma("player_queues/shuffle", queue_id=self.qid, shuffle_enabled=not self.q.get("shuffle_enabled"))
+
+    async def _repeat(self):
+        self._need()
+        nxt = {"off": "all", "all": "one"}.get(self.q.get("repeat_mode") or "off", "off")
+        await self.ma("player_queues/repeat", queue_id=self.qid, repeat_mode=nxt)
+
+    def _media(self) -> dict:
+        return (self.q.get("current_item") or {}).get("media_item") or {}
+
+    def _is_fav(self, mi: dict) -> bool:
+        f = self.fav.get(mi.get("uri"))
+        if f and f[1] > time.time():
+            return f[0]
+        return bool(mi.get("favorite"))
+
+    async def _like(self):
+        mi = self._media()
+        uri = mi.get("uri")
+        if not uri:
+            raise MaError("nothing playing")
+        fav = self._is_fav(mi)
+        if fav:
+            lib_id = uri.rsplit("/", 1)[-1] if uri.startswith("library://") else mi.get("item_id")
+            await self.ma("music/favorites/remove_item", media_type=mi.get("media_type") or "track",
+                          library_item_id=lib_id)
+        else:
+            await self.ma("music/favorites/add_item", item=uri)
+        self.fav[uri] = (not fav, time.time() + 15)
+        self.say("Removed from favourites" if fav else "Added to favourites")
+
+    async def _mute(self):
+        self._need()
+        await self.ma("players/cmd/volume_mute", player_id=self.pid, muted=not self.pl.get("volume_muted"))
+
+    async def _apply_volume(self, target: int):
+        await asyncio.sleep(0.25)                 # turning fast: only the last value is sent
+        if target != self.vol_target or not self.pid:
+            return
+        await self.ma("players/cmd/volume_set", player_id=self.pid, volume_level=target)
+
+    async def _apply_seek(self):
+        at = self.seek_at
+        await asyncio.sleep(0.7)
+        if at != self.seek_at or self.seek_target is None or not self.pid:
+            return
+        target, self.seek_target = int(self.seek_target), None
+        await self.ma("player_queues/seek", queue_id=self.qid, position=target)
+
+    async def _load_qcur(self, idx: int):
+        await asyncio.sleep(0.15)
+        if idx != self.qcur:
+            return
+        items = await self.ma.queue_items(self.qid, idx, 1)
+        if idx == self.qcur:
+            self.qcur_item = items[0] if items else None
+
+    async def _jump(self):
+        self._need()
+        if self.qcur is None or self.qcur == self.q.get("current_index"):
+            return
+        idx, self.qcur, self.qcur_item = self.qcur, None, None
+        await self.ma("player_queues/play_index", queue_id=self.qid, index=idx)
+
+    async def _scroll_lists(self, steps: int):
+        self.lists = await self.ma.playlists()
+        if not self.lists:
+            return
+        base = self.lcur if self.lcur is not None else -1 if steps > 0 else 0
+        self.lcur = (base + steps) % len(self.lists)
+        self.lcur_at = time.time()
+
+    def _cur_list(self) -> dict | None:
+        if self.lcur is None or not self.lists or time.time() - self.lcur_at > BROWSE_S:
+            return None
+        return self.lists[self.lcur % len(self.lists)]
+
+    async def _play_list(self):
+        self._need()
+        pl = self._cur_list()
+        if not pl:
+            return
+        await self.ma("player_queues/play_media", queue_id=self.pid, media=pl["uri"], option="replace")
+        self.lcur = None
+        self.say("Playing %s" % pl.get("name"))
+
+    async def _add_to_list(self):
+        pl = self._cur_list()
+        if not pl:
+            self.say("Turn dial 4 to pick a playlist")
+            return
+        if not pl.get("is_editable"):
+            raise MaError("%s can't be changed" % pl.get("name"))
+        uri = self._media().get("uri")
+        if not uri:
+            raise MaError("nothing playing")
+        await self.ma("music/playlists/add_playlist_tracks", db_playlist_id=pl["item_id"], uris=[uri])
+        self.say("Added to %s" % pl.get("name"))
+
+    # ---------------------------------------------------------------- speakers page
+    def _spk_slice(self) -> tuple[list[dict], bool]:
+        per = 6
+        more = len(self.players) > 7
+        if not more:
+            return self.players[:7], False
+        start = (self.spk_page * per) % max(1, len(self.players))
+        return self.players[start:start + per], True
+
+    def _speaker_key(self, i: int):
+        shown, more = self._spk_slice()
+        if i == 7:
+            self.page = "music"
+        elif more and i == 6:
+            self.spk_page = (self.spk_page + 1) % ((len(self.players) + 5) // 6)
+        elif i < len(shown):
+            self._run(self._choose(shown[i]))
+            self.page = "music"
+
+    async def _choose(self, p: dict):
+        new = p["player_id"]
+        if self.pid and new != self.pid and self.q.get("state") == "playing":
+            await self.ma("player_queues/transfer", source_queue_id=self.qid, target_queue_id=new, auto_play=True)
+            log.info("queue moved %s -> %s", self.pid, new)
+        self.player = new
+        self._save()
+        self.say("Speaker: %s" % p["_name"], 2)
+
+    # ---------------------------------------------------------------- drawing
+    def _dur(self) -> float:
+        cur = self.q.get("current_item") or {}
+        return float(cur.get("duration") or (cur.get("media_item") or {}).get("duration") or 0)
+
+    def _artist(self, item: dict | None) -> str:
+        mi = (item or {}).get("media_item") or {}
+        arts = mi.get("artists") or []
+        names = [a.get("name") for a in arts if isinstance(a, dict) and a.get("name")]
+        return ", ".join(names) or str(mi.get("artist_str") or "")
+
+    def _title(self, item: dict | None) -> str:
+        mi = (item or {}).get("media_item") or {}
+        return str(mi.get("name") or (item or {}).get("name") or "")
+
+    def strip_state(self) -> dict:
+        now = time.time()
+        if self.msg and self.msg[1] > now:
+            return {"msg": self.msg[0]}
+        self.msg = None
+        if self.error:
+            return {"msg": "Music Assistant: " + self.error.split(":", 1)[-1].strip()}
+        cur = self.q.get("current_item")
+        s = {"speaker": self.pl.get("_name"), "state": self.q.get("state"),
+             "title": self._title(cur) if cur else "", "artist": self._artist(cur),
+             "pos": elapsed(self.q), "dur": self._dur(),
+             "volume": self.vol_target if self.vol_target is not None else self.pl.get("volume_level"),
+             "muted": self.pl.get("volume_muted")}
+        if self.vol_target is not None:
+            if now - self.vol_at < OVER_S:
+                s["over1"] = {"label": "Volume", "value": "%d%%" % self.vol_target, "frac": self.vol_target / 100}
+            elif int(self.pl.get("volume_level") or -1) == self.vol_target or now - self.vol_at > 5:
+                self.vol_target = None
+        if self.seek_target is not None:
+            dur = s["dur"]
+            s["over2"] = {"label": "Seek", "value": ui.fmt_time(self.seek_target),
+                          "frac": (self.seek_target / dur) if dur else 0}
+        n = int(self.q.get("items") or 0)
+        ci = self.q.get("current_index")
+        if self.qcur is not None and now - self.qcur_at < BROWSE_S and self.qcur != ci:
+            it = self.qcur_item
+            s["queue"] = {"label": "Queue %d/%d  push: play" % (self.qcur + 1, n), "active": True,
+                          "title": self._title(it) if it else "…", "sub": self._artist(it)}
+        else:
+            self.qcur, self.qcur_item = None, None
+            nx = self.next_item
+            s["queue"] = {"label": ("Up next  %d/%d" % (ci + 2, n)) if nx and ci is not None else "Queue",
+                          "title": self._title(nx) if nx else ("End of queue" if n else "Empty"),
+                          "sub": self._artist(nx)}
+        pl = self._cur_list()
+        if pl:
+            s["lists"] = {"label": "Push: play · hold: add", "active": True,
+                          "title": pl.get("name", ""), "sub": "%d/%d" % (self.lcur % len(self.lists) + 1, len(self.lists))}
+        else:
+            s["lists"] = {"label": "Playlists", "title": "Turn to browse", "sub": ""}
+        return s
+
+    def keys(self) -> list[Image.Image]:
+        f = self.fonts
+        if self.page == "speakers":
+            shown, more = self._spk_slice()
+            out = []
+            for p in shown:
+                on = p.get("player_id") == self.pid
+                state = {"playing": "playing", "paused": "paused"}.get(p.get("state") or "", "")
+                out.append(ui.key_text(f, p["_name"], "selected" if on else state, on=on))
+            while len(out) < (6 if more else 7):
+                out.append(ui.key_blank())
+            if more:
+                out.append(ui.key_text(f, "More", "%d/%d" % (self.spk_page + 1, (len(self.players) + 5) // 6)))
+            out.append(ui.key_icon(f, "back", "Back"))
+            return out
+        playing = self.q.get("state") == "playing"
+        rep = self.q.get("repeat_mode") or "off"
+        fav = self._is_fav(self._media())
+        return [
+            ui.key_cover(f, self.cover, playing or not self.q.get("current_item")),
+            ui.key_icon(f, "prev"),
+            ui.key_icon(f, "pause" if playing else "play"),
+            ui.key_icon(f, "next"),
+            ui.key_text(f, self.pl.get("_name") or "No speaker", "speaker", dim=not self.pl),
+            ui.key_icon(f, "shuffle", "Shuffle", on=bool(self.q.get("shuffle_enabled"))),
+            ui.key_icon(f, "repeat1" if rep == "one" else "repeat", {"off": "Repeat", "all": "All", "one": "One"}
+                        .get(rep, "Repeat"), on=rep != "off"),
+            ui.key_icon(f, "heart_on" if fav else "heart", "Liked" if fav else "Like", on=fav, active_color=ui.RED),
+        ]
+
+    @staticmethod
+    def _sig(img: Image.Image) -> str:
+        return hashlib.md5(img.tobytes()).hexdigest()
+
+    def draw(self):
+        for i, img in enumerate(self.keys()):
+            sig = self._sig(img)
+            if self.sent.get(i) != sig:
+                self.surface.set_key(i, img)
+                self.sent[i] = sig
+        img = ui.strip(self.fonts, self.strip_state())
+        sig = self._sig(img)
+        if self.sent.get("strip") != sig:
+            self.surface.set_strip(img)
+            self.sent["strip"] = sig
+        idle = time.time() - self.touched > self.cfg.dim_after_s and self.q.get("state") != "playing"
+        want = self.cfg.dim_brightness if idle else self.cfg.brightness
+        if want != self.brightness:
+            self.surface.set_brightness(want)
+            self.brightness = want
+
+    async def run(self):
+        while True:
+            await self.refresh()
+            self.draw()
+            await asyncio.sleep(self.cfg.poll_s)

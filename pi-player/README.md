@@ -57,3 +57,29 @@ for the GPU, and `CAPTION_URL` (or `STREAM_URL`) reachable from the Pi: see the 
 
 `python pi-player/tools/preview.py out/` draws the layouts with sample data.
 `python -m pytest pi-player/tests` runs the agent against the jukebox's real Pi client (mpv faked).
+
+## Stream Deck + remote (`mvdeck`)
+
+A Stream Deck + plugged into the Pi's USB becomes a Music Assistant remote, one speaker at a time.
+No Companion, no PC: `mvdeck.service` talks to Music Assistant directly (its HTTP API, token
+`MA_TOKEN` in `/etc/mvpi/mvpi.env`). Settings: the `deck:` section of `/etc/mvpi/config.yaml`.
+
+![Stream Deck screens](../docs/images/deck-preview.png)
+
+| Control | Turn | Push |
+|---|---|---|
+| Keys, top row | | cover (play/pause), previous, play/pause, next |
+| Keys, bottom row | | speaker (opens the speakers page), shuffle, repeat (off/all/one), like |
+| Dial 1 | volume | mute |
+| Dial 2 | seek (5 s a step, applied when you stop) | play/pause |
+| Dial 3 | scroll the queue | jump to that track |
+| Dial 4 | scroll the playlists | play it; **hold** 1 s: add the current track to it |
+| Touch strip | | tap above dials 1-2: play/pause; above 3/4: same as pushing that dial; long press above 4: add |
+
+Picking another speaker while music plays moves the queue there. The deck dims after 5 minutes
+untouched with nothing playing. Unplugging and replugging is fine: the service finds it again.
+
+The library is `streamdeck` from PyPI (>= 0.9.5; Debian's 0.9.1 has no Stream Deck + support), using
+`libhidapi-libusb0`. `50-streamdeck.rules` lets the `plugdev` group open the deck.
+
+Preview without the hardware: `python pi-player/tools/deck_preview.py` → `docs/images/deck-preview.png`.

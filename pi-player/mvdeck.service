@@ -1,0 +1,17 @@
+[Unit]
+Description=Stream Deck + as a Music Assistant remote (mvdeck)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+SupplementaryGroups=plugdev
+WorkingDirectory=/opt/mvpi
+EnvironmentFile=-/etc/mvpi/mvpi.env
+ExecStart=/usr/bin/python3 -m mvdeck /etc/mvpi/config.yaml
+StateDirectory=mvdeck
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

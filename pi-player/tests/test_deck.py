@@ -1,0 +1,292 @@
+"""mvdeck: the Stream Deck + controller against a fake Music Assistant and a fake deck."""
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from mvdeck import ui                                    # noqa: E402
+from mvdeck.controller import Config, Controller         # noqa: E402
+from mvdeck.ma import MusicAssistant, elapsed            # noqa: E402
+from mvdeck.__main__ import load_config                  # noqa: E402
+from mvpi.panel import Fonts                             # noqa: E402
+
+
+def track(i, fav=False):
+    return {"queue_item_id": "q%d" % i, "name": "Song %d" % i, "duration": 200,
+            "media_item": {"name": "Song %d" % i, "uri": "library://track/%d" % i, "item_id": str(i),
+                           "media_type": "track", "favorite": fav, "artists": [{"name": "Artist %d" % i}]}}
+
+
+class FakeMA:
+    def __init__(self):
+        self.calls = []
+        self.players_ = [
+            {"player_id": "bar", "display_name": "Bar screen", "available": True, "volume_level": 30,
+             "volume_muted": False, "state": "idle"},
+            {"player_id": "salon", "display_name": "Salon", "available": True, "volume_level": 20,
+             "volume_muted": False, "state": "playing"},
+        ]
+        self.queues = {"salon": {"queue_id": "salon", "state": "playing", "items": 5, "current_index": 1,
+                                 "elapsed_time": 50, "shuffle_enabled": False, "repeat_mode": "off",
+                                 "current_item": track(1)},
+                       "bar": {"queue_id": "bar", "state": "idle", "items": 0}}
+        self.lists = [{"name": "Chill", "uri": "library://playlist/1", "item_id": "1", "is_editable": True},
+                      {"name": "Radio", "uri": "x://radio", "item_id": "2", "is_editable": False}]
+
+    async def __call__(self, command, **args):
+        self.calls.append((command, args))
+        if command == "player_queues/shuffle":
+            self.queues[args["queue_id"]]["shuffle_enabled"] = args["shuffle_enabled"]
+        if command == "player_queues/repeat":
+            self.queues[args["queue_id"]]["repeat_mode"] = args["repeat_mode"]
+        if command == "players/cmd/volume_set":
+            next(p for p in self.players_ if p["player_id"] == args["player_id"])["volume_level"] = args["volume_level"]
+
+    async def players(self, only=None):
+        out = []
+        for p in self.players_:
+            p = dict(p, _name=p["display_name"])
+            out.append(p)
+        return sorted(out, key=lambda p: p["_name"].lower())
+
+    async def queue(self, pid):
+        return self.queues.get(pid, {})
+
+    async def queue_items(self, qid, offset, limit):
+        return [track(i) for i in range(offset, min(offset + limit, self.queues[qid].get("items", 0)))]
+
+    async def playlists(self, editable=False):
+        return [p for p in self.lists if p["is_editable"]] if editable else list(self.lists)
+
+    image_url = MusicAssistant.image_url
+
+    base = "http://ma:8095"
+
+    async def fetch(self, url):
+        return None
+
+
+class FakeSurface:
+    def __init__(self):
+        self.keys, self.strip, self.brightness, self.writes = {}, None, None, 0
+
+    def set_key(self, i, img):
+        assert img.size == (ui.KEY, ui.KEY)
+        self.keys[i] = img
+        self.writes += 1
+
+    def set_strip(self, img):
+        assert img.size == ui.STRIP
+        self.strip = img
+        self.writes += 1
+
+    def set_brightness(self, pct):
+        self.brightness = pct
+
+
+@pytest.fixture
+def env(tmp_path):
+    ma = FakeMA()
+    surf = FakeSurface()
+    cfg = Config(default_player="Salon", state_file=str(tmp_path / "state.json"))
+    return ma, surf, Controller(cfg, ma, surf, Fonts()), cfg
+
+
+def run(coro):
+    return asyncio.new_event_loop().run_until_complete(coro)
+
+
+async def settle(c, secs=0.05):
+    await asyncio.sleep(secs)
+    while c._tasks:
+        await asyncio.gather(*list(c._tasks))
+
+
+def test_draws_everything_once_then_only_changes(env):
+    ma, surf, c, _ = env
+
+    async def go():
+        await c.refresh()
+        c.draw()
+        first = surf.writes
+        c.draw()
+        return first, surf.writes
+    first, again = run(go())
+    assert first == 9 and again == 9                   # 8 keys + strip, nothing resent
+    assert c.pl["player_id"] == "salon"                # default_player
+    assert c.next_item["name"] == "Song 2"
+    assert surf.brightness == 70
+
+
+def test_transport_keys(env):
+    ma, surf, c, _ = env
+
+    async def go():
+        await c.refresh()
+        for k in (0, 1, 2, 3, 5, 6, 6):
+            c.key(k, True)
+            c.key(k, False)
+            await settle(c)
+    run(go())
+    cmds = [x[0] for x in ma.calls]
+    assert cmds == ["player_queues/play_pause", "player_queues/previous", "player_queues/play_pause",
+                    "player_queues/next", "player_queues/shuffle", "player_queues/repeat", "player_queues/repeat"]
+    assert ma.calls[4][1] == {"queue_id": "salon", "shuffle_enabled": True}
+    assert [a["repeat_mode"] for cmd, a in ma.calls if cmd.endswith("repeat")] == ["all", "one"]
+
+
+def test_like_toggles(env):
+    ma, surf, c, _ = env
+
+    async def go():
+        await c.refresh()
+        c.key(7, True)
+        await settle(c)
+        c.key(7, True)
+        await settle(c)
+    run(go())
+    assert ma.calls[0] == ("music/favorites/add_item", {"item": "library://track/1"})
+    assert ma.calls[1][0] == "music/favorites/remove_item" and ma.calls[1][1]["library_item_id"] == "1"
+
+
+def test_volume_dial_sends_only_the_last_value(env):
+    ma, surf, c, _ = env
+
+    async def go():
+        await c.refresh()
+        for _ in range(5):
+            c.dial_turn(0, 1)
+        state = c.strip_state()
+        await settle(c, 0.4)
+        return state
+    state = run(go())
+    sets = [a for cmd, a in ma.calls if cmd == "players/cmd/volume_set"]
+    assert sets == [{"player_id": "salon", "volume_level": 30}]       # 20 + 5 x 2
+    assert state["over1"]["value"] == "30%"
+
+
+def test_seek_dial(env):
+    ma, surf, c, _ = env
+
+    async def go():
+        await c.refresh()
+        c.dial_turn(1, 3)
+        c.dial_turn(1, -1)
+        await settle(c, 0.9)
+    run(go())
+    seeks = [a for cmd, a in ma.calls if cmd == "player_queues/seek"]
+    assert len(seeks) == 1 and 59 <= seeks[0]["position"] <= 61          # 50 + 2 x 5
+    assert c.seek_target is None
+
+
+def test_queue_dial_then_push_jumps(env):
+    ma, surf, c, _ = env
+
+    async def go():
+        await c.refresh()
+        c.dial_turn(2, 2)
+        await settle(c, 0.3)
+        s = c.strip_state()
+        c.dial_push(2, True)
+        await settle(c)
+        return s
+    s = run(go())
+    assert s["queue"]["title"] == "Song 3" and s["queue"]["active"]
+    assert ("player_queues/play_index", {"queue_id": "salon", "index": 3}) in ma.calls
+
+
+def test_playlist_dial_push_plays_hold_adds(env):
+    ma, surf, c, _ = env
+
+    async def go():
+        await c.refresh()
+        c.dial_turn(3, 1)
+        await settle(c)
+        assert c.strip_state()["lists"]["title"] == "Chill"
+        c.dial_push(3, True)
+        c.push4_at -= 1.0                                 # held 1 s
+        c.dial_push(3, False)
+        await settle(c)
+        c.dial_turn(3, 1)
+        await settle(c)
+        c.dial_push(3, True)
+        c.dial_push(3, False)                             # short: play
+        await settle(c)
+    run(go())
+    assert ("music/playlists/add_playlist_tracks", {"db_playlist_id": "1", "uris": ["library://track/1"]}) in ma.calls
+    plays = [a for cmd, a in ma.calls if cmd == "player_queues/play_media"]
+    assert plays == [{"queue_id": "salon", "media": "x://radio", "option": "replace"}]
+
+
+def test_adding_to_a_read_only_playlist_is_refused(env):
+    ma, surf, c, _ = env
+
+    async def go():
+        await c.refresh()
+        c.dial_turn(3, 2)                                  # Radio
+        await settle(c)
+        c.touch("long", 700)
+        await settle(c)
+    run(go())
+    assert not any(cmd == "music/playlists/add_playlist_tracks" for cmd, _ in ma.calls)
+    assert "can't be changed" in c.msg[0]
+
+
+def test_speaker_page_moves_the_music(env, tmp_path):
+    ma, surf, c, cfg = env
+
+    async def go():
+        await c.refresh()
+        c.key(4, True)
+        assert c.page == "speakers"
+        c.draw()
+        c.key(0, True)                                     # Bar screen (sorted first)
+        await settle(c)
+    run(go())
+    assert ("player_queues/transfer", {"source_queue_id": "salon", "target_queue_id": "bar",
+                                       "auto_play": True}) in ma.calls
+    assert c.page == "music" and c.pl["player_id"] == "bar"
+    assert json.loads(Path(cfg.state_file).read_text()) == {"player": "bar"}
+
+
+def test_dims_when_idle(env):
+    ma, surf, c, _ = env
+    ma.queues["salon"]["state"] = "paused"
+
+    async def go():
+        await c.refresh()
+        c.touched -= 1000
+        c.draw()
+        assert surf.brightness == 10
+        c.key(9, True)                                     # any touch wakes it
+        assert surf.brightness == 70
+    run(go())
+
+
+def test_image_url_through_the_proxy():
+    ma = FakeMA()
+    item = {"image": {"path": "/music/a b/cover.jpg", "provider": "filesystem_local", "remotely_accessible": False}}
+    url = ma.image_url(item, 240)
+    assert url.startswith("http://ma:8095/imageproxy?path=%252Fmusic%252Fa%2520b") and "provider=filesystem_local" in url
+    assert ma.image_url({"image": {"path": "https://x/y.jpg", "remotely_accessible": True}}) == "https://x/y.jpg"
+    assert ma.image_url({"media_item": {"metadata": {"images": [{"type": "thumb", "path": "p", "provider": "z"}]}}})
+    assert ma.image_url({}) is None
+
+
+def test_elapsed_runs_while_playing():
+    import time
+    q = {"state": "playing", "elapsed_time": 10, "elapsed_time_last_updated": time.time() - 5}
+    assert 14.9 < elapsed(q) < 15.5
+    assert elapsed({"state": "paused", "elapsed_time": 10, "elapsed_time_last_updated": 0}) == 10
+
+
+def test_config_section(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text("deck:\n  default_player: Bar screen\n  brightness: 50\n  bogus: 1\n")
+    cfg = load_config(str(p))
+    assert cfg.default_player == "Bar screen" and cfg.brightness == 50
+    assert load_config(str(tmp_path / "missing.yaml")).ma_url.startswith("http://music-assistant.local")
