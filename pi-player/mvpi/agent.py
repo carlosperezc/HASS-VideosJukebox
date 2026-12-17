@@ -49,6 +49,7 @@ class Config:
     shm_dir: str = "/dev/shm"
     ha_url: str = "http://homeassistant.local:8123"
     ha_poll_s: float = 5
+    ha_verify_ssl: bool = True      # false: HTTPS without checking the certificate (incomplete chain)
     music_player: str = ""          # media_player.<this Pi's Music Assistant player>
     weather: str = ""               # weather.<entity>, optional
     pc_name: str = "HACKINTOSH"
@@ -388,7 +389,7 @@ class Agent:
     async def run(self) -> None:
         self.session = aiohttp.ClientSession()
         if self.token:
-            self.ha = hamod.HomeAssistant(self.cfg.ha_url, self.token, self.session)
+            self.ha = hamod.HomeAssistant(self.cfg.ha_url, self.token, self.session, self.cfg.ha_verify_ssl)
         else:
             log.warning("HA_TOKEN is not set: no PC stats or music on the panel")
         runner = web.AppRunner(self.app())

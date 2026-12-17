@@ -14,16 +14,17 @@ log = logging.getLogger(__name__)
 
 
 class HomeAssistant:
-    def __init__(self, url: str, token: str, session: aiohttp.ClientSession):
+    def __init__(self, url: str, token: str, session: aiohttp.ClientSession, verify_ssl: bool = True):
         self.url = url.rstrip("/")
         self.session = session
+        self.ssl = None if verify_ssl else False     # False: encrypted, certificate not checked
         self.headers = {"Authorization": f"Bearer {token}"}
         self._images: dict[str, Image.Image] = {}
 
     async def state(self, entity_id: str) -> dict | None:
         try:
             async with self.session.get(f"{self.url}/api/states/{entity_id}", headers=self.headers,
-                                        timeout=aiohttp.ClientTimeout(total=5)) as r:
+                                        ssl=self.ssl, timeout=aiohttp.ClientTimeout(total=5)) as r:
                 return await r.json() if r.status == 200 else None
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return None
@@ -35,7 +36,7 @@ class HomeAssistant:
     async def call(self, domain: str, service: str, data: dict) -> bool:
         try:
             async with self.session.post(f"{self.url}/api/services/{domain}/{service}", headers=self.headers,
-                                         json=data, timeout=aiohttp.ClientTimeout(total=10)) as r:
+                                         json=data, ssl=self.ssl, timeout=aiohttp.ClientTimeout(total=10)) as r:
                 return r.status < 300
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return False
@@ -47,7 +48,7 @@ class HomeAssistant:
         if path not in self._images:
             url = path if path.startswith("http") else self.url + path
             try:
-                async with self.session.get(url, headers=self.headers,
+                async with self.session.get(url, headers=self.headers, ssl=self.ssl,
                                             timeout=aiohttp.ClientTimeout(total=10)) as r:
                     if r.status != 200:
                         return None

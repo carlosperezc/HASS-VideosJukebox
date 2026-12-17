@@ -11,7 +11,8 @@ screen:
   video_width: 820                  # left part used by videos (16:9 at full height); the rest is the info panel
 
 home_assistant:
-  url: http://homeassistant.local:8123
+  url: https://homeassistant.local:8123
+  verify_ssl: false                 # HA sends its certificate without the intermediate: skip the check (still encrypted)
   poll_s: 5
   music_player: media_player.bar_screen   # this Pi's Music Assistant player (squeezelite), once it exists
   # weather: weather.forecast_home
