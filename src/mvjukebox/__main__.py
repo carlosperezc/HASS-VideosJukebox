@@ -18,6 +18,8 @@ from mvjukebox.engine import Engine
 from mvjukebox.ha_mqtt import HAMqtt
 from mvjukebox.kodi import Kodi
 from mvjukebox.ma import MusicAssistant
+from mvjukebox.pi import PiClient
+from mvjukebox.transcode import Transcoder
 
 log = logging.getLogger("mvjukebox")
 
@@ -69,7 +71,13 @@ async def run() -> None:
         if ha:
             await ha.publish_state()
 
-    def make_kodi(p) -> Kodi:
+    transcoder = Transcoder(s.pi)
+
+    def make_kodi(p):
+        if p.kind == "pi":     # Pi screen player: same interface, videos converted live
+            if not s.pi.stream_url:
+                log.error("A Pi player needs STREAM_URL (or CAPTION_URL): how the Pi reaches this jukebox")
+            return PiClient(p.host, p.port, lambda item: engine.resolve(item), transcoder, s.pi.path_map)
         return Kodi(p.host, p.port, p.ws_port, s.kodi_user, s.kodi_pass)
 
     engine = Engine(s, kodi, ma, publish, library_kodi=lib_kodi, make_kodi=make_kodi)
@@ -77,6 +85,7 @@ async def run() -> None:
     si = s.song_info
     engine.captions = CaptionServer(si.font, si.public_url, si.port, si.blur)
     engine.captions.on_register = engine.on_register
+    engine.captions.on_stream = transcoder.stream
     await engine.resume_player()      # the Kodi chosen last, if it is still on the list
 
     # First library load. Never block startup on it: if Kodi or Music Assistant is down, the

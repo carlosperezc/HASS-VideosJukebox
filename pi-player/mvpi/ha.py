@@ -1,0 +1,130 @@
+"""Home Assistant: the data for the info panel (REST API, long-lived token), and pausing music."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+from datetime import datetime, timezone
+
+import aiohttp
+from PIL import Image
+
+log = logging.getLogger(__name__)
+
+
+class HomeAssistant:
+    def __init__(self, url: str, token: str, session: aiohttp.ClientSession):
+        self.url = url.rstrip("/")
+        self.session = session
+        self.headers = {"Authorization": f"Bearer {token}"}
+        self._images: dict[str, Image.Image] = {}
+
+    async def state(self, entity_id: str) -> dict | None:
+        try:
+            async with self.session.get(f"{self.url}/api/states/{entity_id}", headers=self.headers,
+                                        timeout=aiohttp.ClientTimeout(total=5)) as r:
+                return await r.json() if r.status == 200 else None
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return None
+
+    async def states(self, ids: list[str]) -> dict[str, dict | None]:
+        got = await asyncio.gather(*(self.state(i) for i in ids))
+        return dict(zip(ids, got))
+
+    async def call(self, domain: str, service: str, data: dict) -> bool:
+        try:
+            async with self.session.post(f"{self.url}/api/services/{domain}/{service}", headers=self.headers,
+                                         json=data, timeout=aiohttp.ClientTimeout(total=10)) as r:
+                return r.status < 300
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return False
+
+    async def image(self, path: str) -> Image.Image | None:
+        """A picture HA serves (entity_picture), cached by URL."""
+        if not path:
+            return None
+        if path not in self._images:
+            url = path if path.startswith("http") else self.url + path
+            try:
+                async with self.session.get(url, headers=self.headers,
+                                            timeout=aiohttp.ClientTimeout(total=10)) as r:
+                    if r.status != 200:
+                        return None
+                    img = Image.open(io.BytesIO(await r.read()))
+                    img.load()
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+                return None
+            if len(self._images) > 20:
+                self._images.pop(next(iter(self._images)))
+            self._images[path] = img
+        return self._images[path]
+
+
+def _num(st: dict | None) -> float | None:
+    try:
+        return float(st["state"]) if st else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def pc_entities(prefix: str, disks: list[str]) -> list[str]:
+    return [prefix + k for k in ("cpu", "ram", "net_down", "net_up", "top_cpu")] + \
+           [f"{prefix}disk_{d}" for d in disks]
+
+
+def pc_from_states(st: dict[str, dict | None], prefix: str, disks: list[str]) -> dict | None:
+    """The PC Monitor sensors (X:\\PC_Monitor) as the panel wants them; None when the PC is off."""
+    cpu = st.get(prefix + "cpu")
+    if not cpu or cpu.get("state") in (None, "unavailable", "unknown"):
+        return None
+    ram = st.get(prefix + "ram") or {}
+    ra = ram.get("attributes") or {}
+    out = {
+        "cpu": _num(cpu), "cores": (cpu.get("attributes") or {}).get("cores") or [],
+        "ram": _num(ram), "ram_used": ra.get("used_gb"), "ram_total": ra.get("total_gb"),
+        "down": _num(st.get(prefix + "net_down")), "up": _num(st.get(prefix + "net_up")),
+        "top_cpu": ((st.get(prefix + "top_cpu") or {}).get("attributes") or {}).get("processes") or [],
+        "disks": [],
+    }
+    for d in disks:
+        s = st.get(f"{prefix}disk_{d}")
+        if not s:
+            continue
+        a = s.get("attributes") or {}
+        out["disks"].append({"mount": a.get("mount") or f"{d.upper()}:", "label": a.get("label") or "",
+                             "used": _num(s), "free": a.get("free_gb")})
+    return out
+
+
+def _parse_time(s: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(s) if s else None
+    except ValueError:
+        return None
+
+
+def music_from_state(st: dict | None, now: datetime | None = None) -> dict | None:
+    """A media_player (the Music Assistant player of this Pi) while it plays or is paused."""
+    if not st or st.get("state") not in ("playing", "paused"):
+        return None
+    a = st.get("attributes") or {}
+    pos = a.get("media_position")
+    upd = _parse_time(a.get("media_position_updated_at"))
+    if pos is not None and upd and st["state"] == "playing":
+        pos = float(pos) + ((now or datetime.now(timezone.utc)) - upd).total_seconds()
+    dur = a.get("media_duration")
+    if pos is not None and dur:
+        pos = min(float(pos), float(dur))
+    return {"state": st["state"], "title": a.get("media_title") or "", "artist": a.get("media_artist") or "",
+            "album": a.get("media_album_name") or "", "position": pos, "duration": dur,
+            "picture": a.get("entity_picture") or "", "player": a.get("friendly_name") or ""}
+
+
+def weather_text(st: dict | None) -> str:
+    if not st or st.get("state") in (None, "unavailable", "unknown"):
+        return ""
+    a = st.get("attributes") or {}
+    t = a.get("temperature")
+    cond = str(st["state"]).replace("partlycloudy", "partly cloudy").replace("-", " ")
+    return f"{t:.0f} {a.get('temperature_unit', '°C')}, {cond}" if isinstance(t, (int, float)) else cond

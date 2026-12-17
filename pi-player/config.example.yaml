@@ -1,0 +1,29 @@
+# MV Jukebox Pi player. Copy to /etc/mvpi/config.yaml on the Pi.
+# HA_TOKEN (a Home Assistant long-lived token) goes in /etc/mvpi/mvpi.env, not here.
+
+name: Bar screen                    # how this player is listed in select.jukebox_player
+port: 8090                          # HTTP + websocket API the jukebox uses
+jukebox_url: http://jukebox.local:8199   # the jukebox's CAPTION_URL (registration)
+
+screen:
+  width: 1920
+  height: 462
+  video_width: 820                  # left part used by videos (16:9 at full height); the rest is the info panel
+
+home_assistant:
+  url: http://homeassistant.local:8123
+  poll_s: 5
+  music_player: media_player.bar_screen   # this Pi's Music Assistant player (squeezelite), once it exists
+  # weather: weather.forecast_home
+
+pc:                                 # sensors published by PC Monitor (X:\PC_Monitor)
+  name: HACKINTOSH
+  prefix: sensor.hackintosh_
+  disks: [c, d, f, i, j]
+
+# mpv on the bare console (no desktop). Keep --audio-device in line with squeezelite's output.
+# mpv_args: [mpv, --vo=gpu, --gpu-context=drm, "--hwdec=v4l2m2m-copy,auto-safe", --fullscreen, --no-osc,
+#            --osd-level=0, --no-input-default-bindings, --input-vo-keyboard=no, --audio-device=alsa/default,
+#            --cache=yes, --demuxer-max-bytes=64MiB, --keep-open=no, --msg-level=all=warn]
+# font: /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+# font_bold: /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf

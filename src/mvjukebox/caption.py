@@ -13,7 +13,7 @@ import json
 import logging
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -70,6 +70,8 @@ class CaptionServer:
         self._ids = itertools.count(1)
         # async (host, info) -> answer: a Kodi add-on announcing itself (POST /register)
         self.on_register: Callable[[str, dict], Awaitable[dict]] | None = None
+        # async token -> byte chunks of a live-converted video, or None (GET /stream/<token>.ts)
+        self.on_stream: Callable[[str], Awaitable[AsyncIterator[bytes] | None]] | None = None
 
     @property
     def usable(self) -> bool:
@@ -114,6 +116,23 @@ class CaptionServer:
                     peer = (writer.get_extra_info("peername") or ("",))[0]
                     answer = await self.on_register(peer, info)
                     self._reply(writer, b"200 OK", json.dumps(answer).encode(), b"application/json")
+            elif path.startswith("/stream/") and self.on_stream:
+                chunks = await self.on_stream(path.removeprefix("/stream/"))
+                if chunks is None:
+                    self._reply(writer, b"404 Not Found", b"")
+                else:
+                    # length unknown: the body ends when the connection closes
+                    writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\n"
+                                 b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+                    if method == "HEAD":
+                        await chunks.aclose()
+                    else:
+                        try:
+                            async for chunk in chunks:
+                                writer.write(chunk)
+                                await writer.drain()      # a paused player pauses ffmpeg too
+                        finally:
+                            await chunks.aclose()
             else:
                 png = self._images.get(path.removeprefix("/caption/")) if path.startswith("/caption/") else None
                 if png is None:

@@ -33,7 +33,14 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       TZ: ${TZ:-Etc/UTC}
     ports:
-      - "8199:8199"     # song info captions (see CAPTION_URL)
+      - "8199:8199"     # song info captions, player registration, Pi player streams (see CAPTION_URL)
+    # Pi players: the host's GPU encodes the live conversion. Use the GID of the host's "render"
+    # group (getent group render); without it the conversion runs on the CPU (x264).
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:-109}"
     volumes:
       - /media/containerdata/mv-jukebox:/data
       - "/mnt/nas/MusicVideos/MTV Bumpers:/bumpers:ro"
+      - "/mnt/nas/MusicVideos:/musicvideos:ro"     # Pi players: the files to convert (see pi.path_map)

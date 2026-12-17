@@ -1,0 +1,187 @@
+"""The Pi agent with a fake mpv, driven over real HTTP/websocket by the jukebox's PiClient.
+
+Run from the repository root:  .venv/Scripts/python -m pytest pi-player/tests
+"""
+
+import asyncio
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "pi-player"), str(ROOT / "src"), str(ROOT)]
+
+from aiohttp import web  # noqa: E402
+
+from mvjukebox.config import PiSettings  # noqa: E402
+from mvjukebox.matcher import Video  # noqa: E402
+from mvjukebox.pi import PiClient  # noqa: E402
+from mvjukebox.transcode import Transcoder  # noqa: E402
+from mvpi import ha  # noqa: E402
+from mvpi.agent import Agent, Config  # noqa: E402
+from tests.test_engine import make_engine  # noqa: E402
+
+
+class FakeMpv:
+    def __init__(self):
+        self.on_event = None
+        self.ready = asyncio.Event()
+        self.ready.set()
+        self.cmds: list[tuple] = []
+        self.props: dict = {"time-pos": 0.0}
+        self.entry = 0
+
+    async def command(self, *args, timeout=5):
+        self.cmds.append(args)
+        if args[0] == "loadfile":
+            self.entry += 1
+            return {"playlist_entry_id": self.entry}
+        return None
+
+    async def get(self, prop, default=None):
+        return self.props.get(prop, default)
+
+    async def set(self, prop, value):
+        self.cmds.append(("set", prop, value))
+        self.props[prop] = value
+        if prop == "pause" and self.on_event:
+            await self.on_event({"event": "property-change", "name": "pause", "data": value})
+
+    async def emit(self, **msg):
+        await self.on_event(msg)
+
+    def last(self, name):
+        return [c for c in self.cmds if c[0] == name]
+
+
+def test_config_sections(tmp_path):
+    f = tmp_path / "c.yaml"
+    f.write_text("name: Bar\nscreen: {width: 1280, video_width: 600}\n"
+                 "home_assistant: {url: http://ha:8123, music_player: media_player.bar, poll_s: 3}\n"
+                 "pc: {name: PC1, prefix: sensor.pc1_, disks: [c]}\n", encoding="utf-8")
+    c = Config.load(str(f))
+    assert (c.name, c.width, c.video_width, c.height) == ("Bar", 1280, 600, 462)
+    assert (c.ha_url, c.music_player, c.ha_poll_s) == ("http://ha:8123", "media_player.bar", 3)
+    assert (c.pc_name, c.pc_prefix, c.pc_disks) == ("PC1", "sensor.pc1_", ["c"])
+
+
+def test_ha_parsing():
+    st = {"sensor.h_cpu": {"state": "12.5", "attributes": {"cores": [1, 2]}},
+          "sensor.h_ram": {"state": "40", "attributes": {"used_gb": 8, "total_gb": 16}},
+          "sensor.h_net_down": {"state": "100"}, "sensor.h_net_up": {"state": "5"},
+          "sensor.h_top_cpu": {"state": "x", "attributes": {"processes": [{"name": "x", "cpu": 1}]}},
+          "sensor.h_disk_c": {"state": "70", "attributes": {"mount": "C:", "label": "WIN", "free_gb": 10}}}
+    pc = ha.pc_from_states(st, "sensor.h_", ["c", "d"])
+    assert pc["cpu"] == 12.5 and pc["ram_used"] == 8 and pc["disks"] == [
+        {"mount": "C:", "label": "WIN", "used": 70.0, "free": 10}]
+    assert ha.pc_from_states({"sensor.h_cpu": {"state": "unavailable"}}, "sensor.h_", []) is None
+    m = ha.music_from_state({"state": "paused", "attributes": {"media_title": "T", "media_position": 30,
+                                                               "media_duration": 100}})
+    assert m["title"] == "T" and m["position"] == 30
+    assert ha.music_from_state({"state": "idle"}) is None
+    assert ha.weather_text({"state": "partlycloudy", "attributes": {"temperature": -3.6}}) == "-4 °C, partly cloudy"
+
+
+async def start_agent(port: int, tmp_path):
+    mpv = FakeMpv()
+    cfg = Config(port=port, shm_dir=str(tmp_path), jukebox_url="http://127.0.0.1:1")
+    agent = Agent(cfg, mpv=mpv)
+    runner = web.AppRunner(agent.app())
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", port).start()
+    return agent, mpv, runner
+
+
+async def until(cond, timeout=5.0):
+    for _ in range(int(timeout / 0.02)):
+        if cond():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("condition not reached")
+
+
+def test_jukebox_drives_agent(tmp_path):
+    """Engine -> PiClient -> HTTP/websocket -> Agent -> (fake) mpv, and back."""
+    async def run():
+        port = 18090
+        agent, mpv, runner = await start_agent(port, tmp_path)
+        e, _ = make_engine(tmp_path, n_videos=5)
+        for i in e.videos:
+            e.videos[i] = Video(i, f"Song {i}", ("Artist",), 1990, f"smb://nas/MusicVideos/v{i}.mkv")
+        tc = Transcoder(PiSettings(stream_url="http://jb:8199"))
+
+        async def duration(path):
+            return 100.0
+        tc.duration = duration
+        pi = PiClient("127.0.0.1", port, e.resolve, tc, {"smb://nas/MusicVideos/": "/mv/"})
+        e.kodi = pi
+        e.kodi_connected = False
+        listen = asyncio.create_task(pi.listen(e.handle, e.on_kodi_connection))
+        await until(lambda: e.kodi_connected and agent.clients)
+
+        await e.start()
+        await until(lambda: e.state == "playing")
+        load = mpv.last("loadfile")[-1]
+        assert load[1].startswith("http://jb:8199/stream/") and load[2] == "replace"
+        assert agent.mode == "video" and ("set", "video-margin-ratio-right", 0.5729) in mpv.cmds
+        assert agent.current["meta"]["title"] == e.now_playing["title"]
+        assert any(c[0] == "overlay-add" and c[1] == 0 and c[2] == 820 for c in mpv.cmds)   # panel beside the video
+
+        # first frame -> OnAVStart -> caption on the Pi
+        await mpv.emit(event="playback-restart")
+        await until(lambda: e._caption_task is not None)
+        await e._caption_task
+        await until(lambda: any(c[0] == "overlay-add" and c[1] == 1 for c in mpv.cmds))
+
+        # pause from HA -> agent -> mpv -> "paused" event -> engine state
+        await e.pause()
+        await until(lambda: e.state == "paused")
+        assert mpv.props["pause"] is True
+        await e.pause()
+        await until(lambda: e.state == "playing")
+
+        # end of file -> next item loads by itself
+        first = e.now_playing["musicvideoid"]
+        await mpv.emit(event="end-file", reason="eof", playlist_entry_id=mpv.entry)
+        await until(lambda: e.now_playing.get("musicvideoid") != first)
+        assert len(mpv.last("loadfile")) == 2
+
+        # the "stop" end-file of a replaced stream is ignored
+        n = len(mpv.last("loadfile"))
+        await mpv.emit(event="end-file", reason="stop", playlist_entry_id=mpv.entry - 1)
+        await asyncio.sleep(0.2)
+        assert len(mpv.last("loadfile")) == n and e.state == "playing"
+
+        # position for the bumper/progress logic comes from mpv's time-pos
+        mpv.props["time-pos"] = 42.0
+        props = await pi.player_props()
+        assert props["time"]["seconds"] == 42 and props["totaltime"]["minutes"] == 1
+
+        await e.stop()
+        await until(lambda: mpv.last("stop"))
+        await until(lambda: e.state == "idle", timeout=6)
+        assert agent.current is None
+
+        listen.cancel()
+        await pi.aclose()
+        await runner.cleanup()
+    asyncio.run(run())
+
+
+def test_music_and_video_share_audio(tmp_path):
+    async def run():
+        agent, mpv, runner = await start_agent(18091, tmp_path)
+        calls = []
+
+        class FakeHA:
+            async def call(self, domain, service, data):
+                calls.append((domain, service, data["entity_id"]))
+                return True
+        agent.ha = FakeHA()
+        agent.cfg.music_player = "media_player.bar"
+        agent.music = {"state": "playing", "title": "Song"}
+        await agent.play({"id": 1, "url": "http://x/a.ts", "meta": {}})
+        assert calls == [("media_player", "media_pause", "media_player.bar")]      # music paused for the video
+        await agent.play({"id": 1, "url": "http://x/a.ts", "meta": {}, "seek": True})
+        assert len(calls) == 1                                                       # a seek does not
+        await runner.cleanup()
+    asyncio.run(run())

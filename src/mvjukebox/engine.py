@@ -556,7 +556,8 @@ class Engine:
                     return default
             changed = self.players.register(host, str(info.get("name") or host), num("port", 8080),
                                             num("ws_port", 9090), str(info.get("problem") or ""),
-                                            custom_name=bool(info.get("custom_name", True)))
+                                            custom_name=bool(info.get("custom_name", True)),
+                                            kind=str(info.get("type") or "kodi"))
         if changed:
             await self.publish()
         return {"ok": True, "selected": host == self.player_host, "player": self.players.get(host).name
@@ -991,6 +992,28 @@ class Engine:
         """The browsed show on its own, random episodes."""
         if self.tv_show is not None:
             await self.start_channel([self.tv_show])
+
+    def resolve(self, item: dict) -> tuple[str, dict] | None:
+        """A Kodi playlist item -> (Kodi path of its file, what it is), for players that are not Kodi
+        (the Pi screen players play the file themselves). None for an item not in the library."""
+        if "musicvideoid" in item:
+            v = self.videos.get(item["musicvideoid"])
+            if not v or not v.file:
+                return None
+            return v.file, {"kind": "video", "artist": ", ".join(v.artists), "title": v.title,
+                            "year": v.year or None, "mix": self.playing_mix}
+        if "episodeid" in item:
+            ep = self.tv.episodes.get(item["episodeid"])
+            if not ep or not ep.file:
+                return None
+            show = self.tv.shows.get(ep.tvshowid)
+            return ep.file, {"kind": "episode", "artist": show.title if show else "",
+                             "title": f"{ep.code} · {ep.title}", "year": (show.year or None) if show else None}
+        f = item.get("file") or ""
+        if not f:
+            return None
+        return f, {"kind": "bumper", "artist": "TV break", "title": f.rsplit("/", 1)[-1].rsplit(".", 1)[0],
+                   "year": None, "mix": self.playing_mix}
 
     def item_info(self, entry_id: int) -> dict | None:
         """Artist/title/year of a queued item, for the Up next list (episodes: show/code + title)."""

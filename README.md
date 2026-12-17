@@ -112,6 +112,25 @@ control from applications on other systems** on; the add-on reports it in the se
 `python kodi-addon/build.py --jukebox http://192.168.1.20:8199` builds a zip with the address
 already filled in, so there is nothing to type on a game-pad.
 
+### Pi screen players
+
+A Raspberry Pi with an HDMI screen can be a player too, listed in `select.jukebox_player` with the
+Kodis and driven the same way from the same dashboard (mixes, bumpers, Next/Previous, song captions,
+TV channel). Its agent is in [`pi-player/`](pi-player/README.md); it registers like the add-on does.
+
+- The jukebox converts each item **live** with ffmpeg to H.264 854x480 (MPEG-TS on port 8199,
+  `/stream/<token>.ts`), so a Pi 2, which decodes only H.264, plays H.265 videos. VAAPI on the host's
+  Intel GPU when it works, else x264 on the CPU.
+- The jukebox reads the files itself: every folder Kodi plays from must be mounted read-only in the
+  container and mapped in `pi.path_map` (`config.example.yaml`). An item whose file is not mapped is
+  skipped, as when Kodi refuses one.
+- `/dev/dri` and the host's `render` group in the stack give ffmpeg the GPU (`docker-compose.yml`).
+- The Pi has no library: the library comes from the library Kodi (`KODI_LIBRARY_HOST`), else from the
+  saved copy, as when the playback Kodi is off.
+- In the engine, a Pi is a `PiClient` (`src/mvjukebox/pi.py`) with the same methods as the Kodi client
+  (the `PlaybackClient` interface): it keeps the playlist here and turns the agent's events into
+  Kodi's notifications.
+
 ### Song info caption (Kodi add-on)
 
 The caption is shown by a small Kodi add-on, `script.mvjukebox.overlay` (in `kodi-addon/`). Without
@@ -192,6 +211,7 @@ install. If you renamed the jukebox entities in Home Assistant, search and repla
 | `MQTT_HOST` / `MQTT_PORT` / `MQTT_USER` / `MQTT_PASS` | / 1883 | |
 | `MQTT_PREFIX` | `mvjukebox` | |
 | `LOG_LEVEL` | `INFO` | `DEBUG` also logs every fuzzy match |
+| `STREAM_URL` | `CAPTION_URL` | how Pi players reach the jukebox for streams |
 
 Mixes, bumper timing and matching thresholds are in `/data/config.yaml` (copy `config.example.yaml`).
 

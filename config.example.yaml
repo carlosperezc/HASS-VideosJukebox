@@ -77,3 +77,18 @@ tv:                         # TV page: browse shows and the random TV channel
   channel_block: 50         # episodes drawn at a time for the channel queue
   max_options: 500          # shows listed at once in Home Assistant ("Find a show" narrows the list)
   main_language: EN         # shows from other language folders (.../TVShowsES/...) are shown as "Title [ES]"
+
+pi:                         # Pi screen players (pi-player/): videos converted live for the Pi
+  # Kodi path prefix -> the same folder inside the container. Every folder Kodi plays from
+  # (music videos, TV shows) must be mounted read-only in the container and listed here.
+  # The bumpers folder (bumpers.kodi_dir -> bumpers.local_dir) is added automatically.
+  path_map:
+    "smb://nas/MusicVideos/": /musicvideos/
+    # "smb://nas/TVShows/": /tvshows/
+  # stream_url: http://192.168.1.20:8199   # how the Pi reaches the jukebox (env STREAM_URL); default CAPTION_URL
+  width: 854                # videos are scaled to fit in width x height (the Pi 2 decodes H.264 up to 1080p)
+  height: 480
+  video_bitrate: 2500k
+  audio_bitrate: 192k
+  encoder: auto             # auto: the host's Intel GPU (VAAPI) if it works, else x264 on the CPU | vaapi | x264
+  vaapi_device: /dev/dri/renderD128

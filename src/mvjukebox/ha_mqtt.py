@@ -288,7 +288,7 @@ class HAMqtt:
         await self._pub(self.t("player/attributes"), {
             "host": e.player_host, "connected": e.kodi_connected,
             "players": [{"name": p.name, "host": p.host, "registered": not p.static,
-                         "last_seen": _iso(p.last_seen) if p.last_seen else None, "problem": p.problem or None}
+                         "last_seen": _iso(p.last_seen) if p.last_seen else None, "problem": p.problem or None, "type": p.kind}
                         for p in e.players.by_host.values()]})
         await self._publish_tv()
         sc = e.scraper

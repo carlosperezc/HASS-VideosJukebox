@@ -11,7 +11,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \
+# ffmpeg + Intel VAAPI drivers (i965: up to Broadwell, iHD: newer): live conversion for Pi players
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client ffmpeg \
+        i965-va-driver intel-media-va-driver \
     && rm -rf /var/lib/apt/lists/* \
     && pip install . && useradd --uid 1000 --home-dir /tmp --no-create-home jukebox \
     && mkdir -p /data && chown jukebox /data

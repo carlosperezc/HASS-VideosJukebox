@@ -63,6 +63,23 @@ class TvSettings:
 
 
 @dataclass
+class PiSettings:
+    """Pi screen players (pi-player/): the jukebox converts each video live with ffmpeg and streams it."""
+    # Kodi path prefix -> the same folder inside this container (the videos must be mounted read-only).
+    # The bumpers folder (bumpers.kodi_dir -> bumpers.local_dir) is added automatically.
+    path_map: dict[str, str] = field(default_factory=dict)
+    stream_url: str = ""        # how the Pi reaches the jukebox; empty = song_info.public_url (CAPTION_URL)
+    width: int = 854            # the video is scaled to fit in width x height
+    height: int = 480
+    video_bitrate: str = "2500k"
+    audio_bitrate: str = "192k"
+    encoder: str = "auto"       # auto (VAAPI if it works, else x264) | vaapi | x264
+    vaapi_device: str = "/dev/dri/renderD128"
+    ffmpeg: str = "ffmpeg"
+    ffprobe: str = "ffprobe"
+
+
+@dataclass
 class MatchSettings:
     artist_threshold: int = 85
     title_threshold: int = 88
@@ -103,6 +120,7 @@ class Settings:
     match: MatchSettings = field(default_factory=MatchSettings)
     song_info: SongInfoSettings = field(default_factory=SongInfoSettings)
     tv: TvSettings = field(default_factory=TvSettings)
+    pi: PiSettings = field(default_factory=PiSettings)
 
     def is_excluded(self, playlist_name: str) -> bool:
         return any(fnmatch.fnmatchcase(playlist_name.lower(), p.lower()) for p in self.exclude_playlists)
@@ -146,6 +164,14 @@ def load_settings() -> Settings:
 
     mixes = {str(k): [str(p) for p in (v or [])] for k, v in (cfg.get("mixes") or {}).items()}
 
+    pc = cfg.get("pi") or {}
+    pi = PiSettings(**{k: v for k, v in pc.items() if k in PiSettings.__dataclass_fields__})
+    pi.path_map = {str(k): str(v) for k, v in (pi.path_map or {}).items()}
+    pi.path_map.setdefault(bumpers.kodi_dir, bumpers.local_dir.rstrip("/") + "/")
+    if os.environ.get("STREAM_URL"):
+        pi.stream_url = _env("STREAM_URL")
+    pi.stream_url = (pi.stream_url or song_info.public_url).rstrip("/")
+
     return Settings(
         ma_url=_env("MA_URL", required=True).rstrip("/"),
         ma_token=_env("MA_TOKEN", required=True),
@@ -181,4 +207,5 @@ def load_settings() -> Settings:
         match=match,
         song_info=song_info,
         tv=tv,
+        pi=pi,
     )

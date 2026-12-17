@@ -1,0 +1,17 @@
+[Unit]
+Description=MV Jukebox Pi player (mpv + info panel on the bar screen)
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+SupplementaryGroups=video render audio input
+WorkingDirectory=/opt/mvpi
+EnvironmentFile=-/etc/mvpi/mvpi.env
+ExecStart=/usr/bin/python3 -m mvpi /etc/mvpi/config.yaml
+RuntimeDirectory=mvpi
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

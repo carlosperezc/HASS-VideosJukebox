@@ -1,0 +1,59 @@
+# MV Jukebox Pi player
+
+A Raspberry Pi with an HDMI screen becomes a jukebox player: it shows up in `select.jukebox_player`
+next to the Kodis, and everything works the same way (mixes, bumpers, Next/Previous, song captions,
+the TV channel), controlled from Home Assistant. The screen needs no touch.
+
+Built for a **Raspberry Pi 2** and a **1920x462 bar screen**:
+
+| | |
+|---|---|
+| left 820x462 | the video (16:9 at full height) |
+| right 1100x462 | info panel: what plays, up next, a strip of PC vitals and the clock |
+| nothing playing | the panel takes the whole width: clock, PC CPU/RAM/network, disks, top processes |
+| Music Assistant playing on the Pi | cover, title, artist, album, progress, PC column |
+
+![Layouts](../docs/images/pi-panel.png)
+
+## How it works
+
+- **Live conversion.** The Pi 2 decodes only H.264 in hardware. For every item the jukebox runs
+  ffmpeg on the original file (H.265 or anything else) and streams H.264 854x480 to the Pi
+  (`/stream/<token>.ts` on the jukebox's port 8199), on the host's Intel GPU when VAAPI works, else on
+  its CPU. A bumper slice or a resume is a new stream from that point.
+- **The agent** (`mvpi`, this folder) runs mpv on the bare console (DRM/KMS, no desktop). The jukebox
+  drives it over HTTP and follows its events on a websocket (protocol in `src/mvjukebox/pi.py`);
+  the agent announces itself to the jukebox every minute, like the Kodi add-on.
+- **Info panel.** Drawn with Pillow from Home Assistant (REST API, long-lived token) and shown as an mpv
+  overlay. PC vitals come from PC Monitor (`X:\PC_Monitor`), the music from this Pi's Music Assistant
+  player.
+- **Music.** squeezelite makes the Pi a Music Assistant player on the USB audio adapter. A video pauses
+  the music; music started from Music Assistant pauses the video (shown as paused in HA).
+
+## Install
+
+1. Raspberry Pi Imager: *Raspberry Pi OS Lite (32-bit)*, hostname, user, SSH with your public key.
+   Ethernet, the screen on HDMI, the USB audio adapter.
+2. Copy this folder to the Pi and run `sudo sh install.sh`.
+3. Edit `/etc/mvpi/config.yaml` (jukebox address, Home Assistant, the PC sensors) and put a Home
+   Assistant long-lived token in `/etc/mvpi/mvpi.env` as `HA_TOKEN=...`.
+4. `sudo systemctl restart mvpi`, then pick the Pi in `select.jukebox_player`.
+5. Once squeezelite shows up in Music Assistant (and as a `media_player` in Home Assistant), set
+   `home_assistant.music_player` to it.
+
+The jukebox side needs the video folders mounted read-only and listed in `pi.path_map`, `/dev/dri`
+for the GPU, and `CAPTION_URL` (or `STREAM_URL`) reachable from the Pi: see the main README.
+
+## Checks on the Pi
+
+- Screen mode: `cat /sys/class/drm/card*-HDMI-A-1/modes`. If 1920x462 is missing, add
+  `video=HDMI-A-1:1920x462@60` to `/boot/firmware/cmdline.txt`.
+- Hardware decoding: `journalctl -u mvpi` shows mpv's warnings; `mpv --hwdec=v4l2m2m-copy -v <url>`
+  by hand says which decoder it used.
+- Sound: `aplay -l` lists the USB adapter; if it is not the default card, set `--audio-device` in
+  `mpv_args` and `SL_SOUNDCARD` in `/etc/default/squeezelite` to it.
+
+## Preview and tests (on a PC)
+
+`python pi-player/tools/preview.py out/` draws the layouts with sample data.
+`python -m pytest pi-player/tests` runs the agent against the jukebox's real Pi client (mpv faked).

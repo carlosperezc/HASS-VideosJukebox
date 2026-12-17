@@ -1,4 +1,4 @@
-"""The Kodis the jukebox can play on.
+"""The players the jukebox can play on: Kodis, and Pi screen players (pi-player/).
 
 The configured Kodi (KODI_HOST) is always on the list. Any other Kodi with the MV Jukebox add-on
 registers itself every minute (POST /register on the caption server, see caption.py); one not heard
@@ -25,6 +25,7 @@ class Player:
     static: bool = False            # the configured Kodi: never expires
     last_seen: float = field(default=0.0)
     problem: str = ""               # what the add-on reports is wrong (e.g. remote control off)
+    kind: str = "kodi"              # "kodi", or "pi" for a Pi screen player (port = its agent's port)
 
 
 class Players:
@@ -60,7 +61,7 @@ class Players:
         return self.by_host.get(host or "")
 
     def register(self, host: str, name: str, port: int = 8080, ws_port: int = 9090,
-                 problem: str = "", custom_name: bool = True) -> bool:
+                 problem: str = "", custom_name: bool = True, kind: str = "kodi") -> bool:
         """Record a Kodi announcing itself. True when the list shown in Home Assistant changes.
         custom_name False (Kodi's own device name, often just "Kodi"): the configured Kodi keeps
         its configured name."""
@@ -68,11 +69,14 @@ class Players:
         p = self.by_host.get(host)
         if p is not None and p.static and not custom_name:
             name = p.name
-        changed = p is None or (p.name, p.port, p.ws_port, p.problem) != (name, port, ws_port, problem)
+        kind = kind if kind in ("kodi", "pi") else "kodi"
+        if p is not None and p.static:
+            kind = p.kind                   # the configured Kodi stays a Kodi
+        changed = p is None or (p.name, p.port, p.ws_port, p.problem, p.kind) != (name, port, ws_port, problem, kind)
         if p is None:
-            log.info("New player: %s (%s:%s)", name, host, port)
-            p = self.by_host[host] = Player(host, name, port, ws_port)
-        p.name, p.port, p.ws_port, p.problem = name, port, ws_port, problem
+            log.info("New %s player: %s (%s:%s)", kind, name, host, port)
+            p = self.by_host[host] = Player(host, name, port, ws_port, kind=kind)
+        p.name, p.port, p.ws_port, p.problem, p.kind = name, port, ws_port, problem, kind
         p.last_seen = time.time()
         if changed:
             self.save()
