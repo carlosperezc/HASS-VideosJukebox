@@ -9,3 +9,6 @@ __pycache__/
 *.ttf
 # built add-on packages (python kodi-addon/build.py)
 kodi-addon/*.zip
+
+# Pi SD images (built locally, too big for git)
+pi-image/
