@@ -93,4 +93,4 @@ pi:                         # Pi screen players (pi-player/): videos converted l
   video_bitrate: 2500k
   audio_bitrate: 192k
   encoder: auto             # auto: the host's Intel GPU (VAAPI) if it works, else x264 on the CPU | vaapi | x264
-  vaapi_device: /dev/dri/renderD128
+  vaapi_device: /dev/dri/renderD128   # with two GPUs pick the Intel one: ls -l /sys/class/drm/renderD*/device/driver
