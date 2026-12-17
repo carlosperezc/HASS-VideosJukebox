@@ -80,7 +80,7 @@ class StreamDeckSurface:
         from StreamDeck.Devices.StreamDeck import TouchscreenEventType
         kind = {TouchscreenEventType.SHORT: "short", TouchscreenEventType.LONG: "long",
                 TouchscreenEventType.DRAG: "drag"}.get(event, "short")
-        self._call("touch", kind, int(value.get("x", 0)), int(value.get("y", 0)))
+        self._call("touch", kind, int(value.get("x", 0)), int(value.get("y", 0)), value.get("x_out"))
 
     # ---------------------------------------------------------------- drawing
     def set_key(self, i: int, img: Image.Image):

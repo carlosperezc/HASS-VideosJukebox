@@ -290,3 +290,112 @@ def test_config_section(tmp_path):
     cfg = load_config(str(p))
     assert cfg.default_player == "Bar screen" and cfg.brightness == 50
     assert load_config(str(tmp_path / "missing.yaml")).ma_url.startswith("http://music-assistant.local")
+
+
+# ---------------------------------------------------------------- the PC page
+from mvdeck.pcpage import PcPage                         # noqa: E402
+
+PC_KEYS = [{"label": "Claude", "entity": "button.hackintosh_launch_claude"},
+           {"label": "Écrans", "entity": "switch.ecrans"},
+           {"label": "Bureau", "entity": "light.bureau", "then": [{"service": "select.select_option",
+                                                                   "data": {"option": "5"}}]}]
+
+
+class FakeHA:
+    url = "http://ha"
+    headers = {}
+    ssl = None
+
+    def __init__(self, pc_on=True):
+        self.calls = []
+        self.st = {"switch.ecrans": {"state": "on"}, "light.bureau": {"state": "off"}}
+        if pc_on:
+            self.st.update({
+                "button.hackintosh_launch_claude": {"state": "unknown"},
+                "sensor.hackintosh_media_title": {"state": "Song", "attributes": {
+                    "title": "Song", "artist": "Band", "album": "LP", "state": "playing", "position": 10,
+                    "duration": 100, "position_at": __import__("time").time()}},
+                "number.hackintosh_volume": {"state": "40"},
+                "switch.hackintosh_mute": {"state": "off"},
+                "image.hackintosh_media_art": {"state": "2026", "attributes": {}}})
+        else:
+            for e in ("button.hackintosh_launch_claude", "sensor.hackintosh_media_title",
+                      "number.hackintosh_volume", "switch.hackintosh_mute", "image.hackintosh_media_art"):
+                self.st[e] = {"state": "unavailable"}
+
+    async def states(self, ids):
+        return {i: self.st.get(i) for i in ids}
+
+    async def call(self, domain, service, data):
+        self.calls.append((domain, service, data))
+        return True
+
+
+def pc_env(tmp_path, pc_on=True):
+    ma, surf, ha = FakeMA(), FakeSurface(), FakeHA(pc_on)
+    page = PcPage({"keys": PC_KEYS, "media": "hackintosh"}, ha, None, Fonts())
+    cfg = Config(default_player="Salon", state_file=str(tmp_path / "s.json"))
+    return ma, surf, ha, Controller(cfg, ma, surf, Fonts(), page)
+
+
+def test_swipe_flips_to_the_pc_page_and_its_keys_work(tmp_path):
+    ma, surf, ha, c = pc_env(tmp_path)
+
+    async def go():
+        await c.refresh()
+        c.touch("drag", 600, 50, 300)                    # swipe left
+        await settle(c)
+        assert c.page == "pc"
+        for k in (0, 1, 2):
+            c.key(k, True)
+            await settle(c)
+        c.dial_turn(0, 3)
+        await settle(c, 0.4)
+        c.dial_push(0, True)
+        c.touch("short", 50)                             # zone 1: previous
+        c.touch("short", 700)                            # zone 4: next
+        await settle(c)
+        c.dial_turn(3, 1)                                # dial 4 on the PC page: back to music
+    run(go())
+    assert ("button", "press", {"entity_id": "button.hackintosh_launch_claude"}) in ha.calls
+    assert ("homeassistant", "toggle", {"entity_id": "switch.ecrans"}) in ha.calls
+    assert ("homeassistant", "toggle", {"entity_id": "light.bureau"}) in ha.calls
+    assert ("select", "select_option", {"option": "5"}) in ha.calls                 # the "then" step
+    assert ("number", "set_value", {"entity_id": "number.hackintosh_volume", "value": 46}) in ha.calls
+    assert ("switch", "toggle", {"entity_id": "switch.hackintosh_mute"}) in ha.calls
+    assert ("button", "press", {"entity_id": "button.hackintosh_media_previous"}) in ha.calls
+    assert ("button", "press", {"entity_id": "button.hackintosh_media_next"}) in ha.calls
+    assert c.page == "music"
+    assert not ma.calls                                    # nothing went to Music Assistant
+
+
+def test_pc_off_greys_out_and_ignores_presses(tmp_path):
+    ma, surf, ha, c = pc_env(tmp_path, pc_on=False)
+
+    async def go():
+        await c.refresh()
+        c.flip(1)
+        await settle(c)
+        c.key(0, True)                                     # Claude launcher: PC off
+        c.dial_turn(0, 2)
+        c.touch("short", 300)
+        await settle(c, 0.4)
+        c.key(1, True)                                     # Écrans is an HA switch: still works
+        await settle(c)
+    run(go())
+    assert ha.calls == [("homeassistant", "toggle", {"entity_id": "switch.ecrans"})]
+    assert c.pc.available("switch.ecrans") and not c.pc.pc_online()
+    assert surf.strip.size == ui.STRIP
+
+
+def test_pc_page_drawing(tmp_path):
+    ma, surf, ha, c = pc_env(tmp_path)
+
+    async def go():
+        await c.refresh()
+        c.flip(1)
+        await settle(c)
+    run(go())
+    imgs = c.pc.key_images()
+    assert len(imgs) == 8 and all(i.size == (ui.KEY, ui.KEY) for i in imgs)
+    assert set(surf.keys) == set(range(8))

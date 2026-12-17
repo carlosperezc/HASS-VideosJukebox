@@ -11,6 +11,9 @@ Music page
 Speakers page (from the speaker key)
   keys 0-5 the speakers, 6 more (if any), 7 back. Picking one moves the music there if it was playing.
 
+PC page (deck.pc in the config, see pcpage.py): Home Assistant keys and the PC's media and volume.
+Swipe the touch strip left or right to go between the music and PC pages (on the PC page, dial 4 too).
+
 Hardware-free: the surface (real deck or a fake in tests) gets PIL images; events come in through
 key() / dial_turn() / dial_push() / touch().
 """
@@ -56,11 +59,16 @@ class Config:
     state_file: str = "/var/lib/mvdeck/state.json"
     volume_step: int = 2
     seek_step: int = 5
+    ha_url: str = ""                                   # from home_assistant.url (the PC page)
+    ha_verify_ssl: bool = True
+    pc: dict = field(default_factory=dict)             # the PC page; empty = no PC page
 
 
 class Controller:
-    def __init__(self, cfg: Config, ma: MusicAssistant, surface: Surface, fonts: Fonts):
+    def __init__(self, cfg: Config, ma: MusicAssistant, surface: Surface, fonts: Fonts, pc=None):
         self.cfg, self.ma, self.surface, self.fonts = cfg, ma, surface, fonts
+        self.pc = pc                       # pcpage.PcPage or None
+        self.pc_read_at = 0.0
         self.page = "music"
         self.spk_page = 0
         self.player: str | None = None
@@ -126,6 +134,12 @@ class Controller:
         return self.q.get("queue_id") or self.pid
 
     async def refresh(self):
+        if self.pc and (self.page == "pc" or time.time() - self.pc_read_at > 15):
+            self.pc_read_at = time.time()
+            try:
+                await self.pc.refresh()
+            except Exception:  # noqa: BLE001
+                log.exception("Home Assistant refresh failed")
         try:
             self.players = await self.ma.players(self.cfg.players)
             self.pl = self._pick() or {}
@@ -171,7 +185,9 @@ class Controller:
         if not pressed:
             return
         self._touch()
-        if self.page == "speakers":
+        if self.page == "pc":
+            self._run(self.pc.press(i))
+        elif self.page == "speakers":
             self._speaker_key(i)
         else:
             act = {0: self._play_pause, 1: self._prev, 2: self._play_pause, 3: self._next,
@@ -185,6 +201,15 @@ class Controller:
     def dial_turn(self, i: int, steps: int):
         self._touch()
         now = time.time()
+        if self.page == "pc":
+            if i == 3:
+                self.flip(1 if steps > 0 else -1)
+            else:
+                c = self.pc.dial_turn(i, steps)
+                if c:
+                    self._run(c)
+            self.draw()
+            return
         if i == 0:
             base = self.vol_target if self.vol_target is not None else int(self.pl.get("volume_level") or 0)
             self.vol_target = max(0, min(100, base + steps * self.cfg.volume_step))
@@ -209,6 +234,11 @@ class Controller:
 
     def dial_push(self, i: int, pressed: bool):
         self._touch()
+        if self.page == "pc":
+            c = self.pc.dial_push(i, pressed)
+            if c:
+                self._run(c)
+            return
         if i == 3:                         # play on release, add if held
             if pressed:
                 self.push4_at = time.time()
@@ -226,9 +256,29 @@ class Controller:
         elif i == 2:
             self._run(self._jump())
 
-    def touch(self, kind: str, x: int, y: int = 0):
-        """kind: short / long / drag. Zones 1-2 play/pause, 3 jump, 4 play (long: add)."""
+    def pages(self) -> list[str]:
+        return ["music", "pc"] if self.pc else ["music"]
+
+    def flip(self, direction: int):
+        """Next/previous page (the speakers page counts as music)."""
+        pages = self.pages()
+        cur = pages.index(self.page) if self.page in pages else 0
+        self.page = pages[(cur + direction) % len(pages)]
+        if self.page == "pc":
+            self.pc_read_at = 0.0
+            self._run(asyncio.sleep(0))        # refresh now
+        self.draw()
+
+    def touch(self, kind: str, x: int, y: int = 0, x_out: int | None = None):
+        """kind: short / long / drag. A drag of 100 px or more flips the page (left: next)."""
         self._touch()
+        if kind == "drag":
+            if x_out is not None and abs(int(x_out) - int(x)) >= 100:
+                self.flip(1 if int(x_out) < int(x) else -1)
+            return
+        if self.page == "pc":
+            self._run(self.pc.touch(kind, x))
+            return
         zone = min(3, max(0, int(x) // ui.ZONE))
         if self.page != "music":
             return
@@ -444,6 +494,8 @@ class Controller:
 
     def keys(self) -> list[Image.Image]:
         f = self.fonts
+        if self.page == "pc":
+            return self.pc.key_images()
         if self.page == "speakers":
             shown, more = self._spk_slice()
             out = []
@@ -482,12 +534,18 @@ class Controller:
             if self.sent.get(i) != sig:
                 self.surface.set_key(i, img)
                 self.sent[i] = sig
-        img = ui.strip(self.fonts, self.strip_state())
+        if self.page == "pc":
+            img = self.pc.strip("Swipe for music")
+        else:
+            img = ui.strip(self.fonts, self.strip_state())
         sig = self._sig(img)
         if self.sent.get("strip") != sig:
             self.surface.set_strip(img)
             self.sent["strip"] = sig
-        idle = time.time() - self.touched > self.cfg.dim_after_s and self.q.get("state") != "playing"
+        pc_playing = bool(self.pc) and ((self.pc.states.get(self.pc.e_title) or {}).get("attributes") or {}) \
+            .get("state") == "playing"
+        idle = time.time() - self.touched > self.cfg.dim_after_s and self.q.get("state") != "playing" \
+            and not pc_playing
         want = self.cfg.dim_brightness if idle else self.cfg.brightness
         if want != self.brightness:
             self.surface.set_brightness(want)
@@ -495,6 +553,9 @@ class Controller:
 
     async def run(self):
         while True:
-            await self.refresh()
-            self.draw()
+            try:
+                await self.refresh()
+                self.draw()
+            except Exception:  # noqa: BLE001 (a bad reply must not stop the deck)
+                log.exception("refresh failed")
             await asyncio.sleep(self.cfg.poll_s)

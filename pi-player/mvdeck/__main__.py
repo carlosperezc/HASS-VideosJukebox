@@ -1,7 +1,7 @@
 """python -m mvdeck [config.yaml]  — the Stream Deck + as a Music Assistant remote.
 
 Config: the `deck:` section of /etc/mvpi/config.yaml (see config.example.yaml).
-Token: MA_TOKEN in the environment (/etc/mvpi/mvpi.env, read by mvdeck.service).
+Tokens: MA_TOKEN (music) and HA_TOKEN (PC page) in the environment (/etc/mvpi/mvpi.env, read by mvdeck.service).
 """
 from __future__ import annotations
 
@@ -25,9 +25,13 @@ log = logging.getLogger("mvdeck")
 def load_config(path: str) -> Config:
     try:
         with open(path, encoding="utf-8") as f:
-            data = (yaml.safe_load(f) or {}).get("deck") or {}
+            raw = yaml.safe_load(f) or {}
     except OSError:
-        data = {}
+        raw = {}
+    data = dict(raw.get("deck") or {})
+    ha = raw.get("home_assistant") or {}
+    data.setdefault("ha_url", ha.get("url", ""))
+    data.setdefault("ha_verify_ssl", ha.get("verify_ssl", True))
     names = {f.name for f in dataclasses.fields(Config)}
     unknown = set(data) - names
     if unknown:
@@ -45,7 +49,16 @@ async def amain(path: str):
     loop = asyncio.get_running_loop()
     surface = StreamDeckSurface(loop)
     async with aiohttp.ClientSession() as session:
-        ctrl = Controller(cfg, MusicAssistant(cfg.ma_url, token, session), surface, Fonts())
+        fonts = Fonts()
+        pc = None
+        if cfg.pc and cfg.ha_url:
+            from mvpi.ha import HomeAssistant
+            from .pcpage import PcPage
+            ha_token = os.environ.get("HA_TOKEN", "").strip()
+            if not ha_token:
+                log.error("HA_TOKEN is empty: the PC page needs it (/etc/mvpi/mvpi.env)")
+            pc = PcPage(cfg.pc, HomeAssistant(cfg.ha_url, ha_token, session, cfg.ha_verify_ssl), session, fonts)
+        ctrl = Controller(cfg, MusicAssistant(cfg.ma_url, token, session), surface, fonts, pc)
         surface.ctrl = ctrl
         poller = asyncio.create_task(ctrl.run())
         try:

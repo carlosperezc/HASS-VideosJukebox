@@ -82,4 +82,19 @@ untouched with nothing playing. Unplugging and replugging is fine: the service f
 The library is `streamdeck` from PyPI (>= 0.9.5; Debian's 0.9.1 has no Stream Deck + support), using
 `libhidapi-libusb0`. `50-streamdeck.rules` lets the `plugdev` group open the deck.
 
+### The PC page
+
+Swipe the touch strip left or right (or turn dial 4 on the PC page) to switch between the music page
+and the PC page, set in `deck.pc`. It replaces what the Stream Deck did on the PC with Companion:
+
+- **Keys:** any Home Assistant entity. A button entity is pressed; a light or switch is toggled
+  (lit amber while on); `service:` calls another service; `then:` adds steps, such as an HTTP call to
+  a WLED preset. A key whose entity is unavailable is greyed out and ignores presses.
+- **The PC's app launchers, screenshot, volume and now playing** come from PC Monitor
+  (`X:\PC_Monitor`, `controls:`). When the PC is off they are unavailable, so those keys grey out and
+  the strip says "PC is off". Lights and switches keep working.
+- **Strip:** the PC's cover, song, progress and volume. Tap above dial 1 = previous, 2-3 = play/pause,
+  4 = next. **Dial 1:** the PC's volume (push: mute). **Dial 2 push:** play/pause.
+- `image: /etc/mvpi/icons/x.png` on a key shows a picture instead of the label.
+
 Preview without the hardware: `python pi-player/tools/deck_preview.py` → `docs/images/deck-preview.png`.

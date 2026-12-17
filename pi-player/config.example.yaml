@@ -36,3 +36,14 @@ deck:                               # Stream Deck + on this Pi's USB (mvdeck); t
   brightness: 70
   dim_brightness: 10
   dim_after_s: 300                  # untouched and nothing playing
+  pc:                               # the PC page (swipe the strip): Home Assistant keys + the PC's media/volume
+    media: hackintosh               # PC Monitor's node name (X:\PC_Monitor controls)
+    keys:                           # 8 keys, top row first; greyed out while their entity is unavailable
+      - {label: Claude, entity: button.hackintosh_launch_claude}
+      - {label: Écrans, entity: switch.0x000d6ffffefc326b}
+      - {label: Cadre, entity: light.wled_cadre}
+      - {label: Bureau, entity: light.wled_bureau_2, then: [{http: "http://wled.local/json/state", json: {ps: 5}}]}
+      - {label: Outlook, entity: button.hackintosh_launch_outlook}
+      - {label: Screenshot, entity: button.hackintosh_screenshot}
+      - {label: Apple Music, entity: button.hackintosh_launch_applemusic}
+      - {label: VS Code, entity: button.hackintosh_launch_vscode}

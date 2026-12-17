@@ -31,7 +31,11 @@ def fake_cover():
     return b.getvalue()
 
 
-def device(surf: FakeSurface, fonts: Fonts, caption: str) -> Image.Image:
+MUSIC_DIALS = ["volume / mute", "seek / play", "queue / jump", "playlists / add"]
+PC_DIALS = ["PC volume / mute", "– / play-pause", "–", "pages"]
+
+
+def device(surf: FakeSurface, fonts: Fonts, caption: str, dials=MUSIC_DIALS) -> Image.Image:
     W, H = 900, 640
     img = Image.new("RGB", (W, H), (24, 24, 26))
     d = ImageDraw.Draw(img)
@@ -45,7 +49,7 @@ def device(surf: FakeSurface, fonts: Fonts, caption: str) -> Image.Image:
     for k in range(4):
         cx = 150 + k * 200
         d.ellipse((cx - 50, 490, cx + 50, 590), fill=(70, 70, 76), outline=(110, 110, 118), width=4)
-        d.text((cx, 610), ["volume / mute", "seek / play", "queue / jump", "playlists / add"][k],
+        d.text((cx, 610), dials[k],
                fill=GREY, font=fonts.get(15), anchor="mm")
     return img
 
@@ -88,6 +92,30 @@ async def shots():
     c.page = "speakers"
     c.draw()
     out.append(device(surf, fonts, "Speakers (from the speaker key)"))
+
+    import yaml
+    from test_deck import FakeHA
+    from mvdeck.pcpage import PcPage
+    keys = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8"))["deck"]["pc"]["keys"]
+    for on, caption in ((True, "PC page (swipe the strip): PC on"), (False, "PC page: PC off, its keys greyed out")):
+        ha = FakeHA(on)
+        ha.st.update({"switch.0x000d6ffffefc326b": {"state": "on"}, "light.wled_cadre": {"state": "unavailable"},
+                      "light.wled_bureau_2": {"state": "off"}})
+        for k in keys:
+            if k["entity"].startswith("button.hackintosh"):
+                ha.st[k["entity"]] = {"state": "unknown" if on else "unavailable"}
+        if on:
+            a = ha.st["sensor.hackintosh_media_title"]["attributes"]
+            a.update(title="Everything In Its Right Place", artist="Radiohead", album="Kid A", position=74,
+                     duration=251, position_at=time.time())
+        surf = FakeSurface()
+        page = PcPage({"keys": keys, "media": "hackintosh"}, ha, None, fonts)
+        c = Controller(Config(state_file="nul" if sys.platform == "win32" else "/dev/null"), ma, surf, fonts, page)
+        await c.refresh()
+        page.art = fake_cover() if on else None
+        c.page = "pc"
+        c.draw()
+        out.append(device(surf, fonts, caption, PC_DIALS))
 
     W = out[0].width
     sheet = Image.new("RGB", (W, sum(i.height for i in out)), (24, 24, 26))
