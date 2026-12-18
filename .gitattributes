@@ -3,3 +3,4 @@
 *.rules text eol=lf
 pi-player/edid/*.bin binary
 pi-player/edid/initramfs-hook text eol=lf
+*.ttf binary
