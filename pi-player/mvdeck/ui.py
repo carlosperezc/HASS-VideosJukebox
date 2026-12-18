@@ -48,12 +48,16 @@ def icon(d: ImageDraw.ImageDraw, name: str, cx: float, cy: float, s: float, colo
         for y in (cy - r * 0.6, cy + r * 0.6):
             _tri(d, cx + r, y, s * 0.22, color)
     elif name in ("repeat", "repeat1"):
-        rx, ry = s * 0.46, s * 0.3                      # a loop with a gap and an arrow on top and bottom
-        d.rounded_rectangle((cx - rx, cy - ry, cx + rx, cy + ry), ry * 0.9, outline=color, width=w)
-        for sign in (-1, 1):
-            y = cy + sign * ry
-            d.rectangle((cx - s * 0.12, y - w, cx + s * 0.12, y + w), fill=CARD)
-            _tri(d, cx + sign * -s * 0.02, y + (w / 2 if sign < 0 else -w / 2 + 1), s * 0.26, color, left=sign > 0)
+        rx, ry = s * 0.44, s * 0.28                     # a loop: two rounded ends, open top-right and bottom-left
+        d.arc((cx - rx, cy - ry, cx - rx + 2 * ry, cy + ry), 90, 270, fill=color, width=w)
+        d.arc((cx + rx - 2 * ry, cy - ry, cx + rx, cy + ry), -90, 90, fill=color, width=w)
+        top, bot = cy - ry + w / 2, cy + ry - w / 2
+        d.line([(cx - rx + ry, top), (cx + s * 0.06, top)], fill=color, width=w)
+        d.line([(cx + rx - ry, bot), (cx - s * 0.06, bot)], fill=color, width=w)
+        d.line([(cx + s * 0.2, top), (cx + rx - ry, top)], fill=color, width=w)
+        d.line([(cx - s * 0.2, bot), (cx - rx + ry, bot)], fill=color, width=w)
+        _tri(d, cx + s * 0.12, top, s * 0.24, color)
+        _tri(d, cx - s * 0.12, bot, s * 0.24, color, left=True)
         # repeat1: key_icon adds the "1" in the middle
     elif name in ("heart", "heart_on"):
         r = s * 0.22
@@ -77,32 +81,138 @@ def icon(d: ImageDraw.ImageDraw, name: str, cx: float, cy: float, s: float, colo
     elif name == "back":
         d.line([(cx + s * 0.35, cy), (cx - s * 0.3, cy)], fill=color, width=w + 1)
         _tri(d, cx - s * 0.25, cy, s * 0.4, color, left=True)
+    elif name == "bulb":
+        r = s * 0.3
+        d.ellipse((cx - r, cy - s * 0.46, cx + r, cy - s * 0.46 + 2 * r), fill=color)
+        d.polygon([(cx - r * 0.62, cy + s * 0.02), (cx + r * 0.62, cy + s * 0.02),
+                   (cx + r * 0.45, cy + s * 0.2), (cx - r * 0.45, cy + s * 0.2)], fill=color)
+        for k in (0.27, 0.38):
+            d.rectangle((cx - r * 0.45, cy + s * k - w * 0.4, cx + r * 0.45, cy + s * k + w * 0.4), fill=color)
+    elif name == "power":
+        r = s * 0.38
+        d.arc((cx - r, cy - r, cx + r, cy + r), -60, 240, fill=color, width=w + 1)
+        d.line([(cx, cy - r - w * 0.6), (cx, cy - r * 0.05)], fill=color, width=w + 1)
+    elif name == "bolt":
+        d.polygon([(cx + s * 0.08, cy - s * 0.46), (cx - s * 0.3, cy + s * 0.06), (cx - s * 0.02, cy + s * 0.06),
+                   (cx - s * 0.1, cy + s * 0.46), (cx + s * 0.3, cy - s * 0.08), (cx + s * 0.02, cy - s * 0.08)],
+                  fill=color)
+    elif name == "star":
+        pts = []
+        for i in range(10):
+            a = -math.pi / 2 + i * math.pi / 5
+            rr = s * (0.46 if i % 2 == 0 else 0.2)
+            pts.append((cx + rr * math.cos(a), cy + rr * math.sin(a) + s * 0.03))
+        d.polygon(pts, fill=color)
+    elif name == "dot":
+        r = s * 0.3
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=w + 1)
+        d.ellipse((cx - r * 0.45, cy - r * 0.45, cx + r * 0.45, cy + r * 0.45), fill=color)
     elif name == "list":
         for k in (-0.3, 0, 0.3):
             d.rectangle((cx - s * 0.4, cy + s * k - w / 2, cx + s * 0.4, cy + s * k + w / 2), fill=color)
 
 
 # ---------------------------------------------------------------- keys
-def key_icon(fonts: Fonts, name: str, label: str = "", on: bool = False, active_color=ACCENT) -> Image.Image:
+# Tile colours: (top, bottom) of a vertical gradient.
+TINTS = {
+    "blue": ((66, 133, 244), (25, 72, 170)),
+    "green": ((52, 199, 89), (18, 122, 52)),
+    "orange": ((255, 159, 10), (201, 92, 0)),
+    "purple": ((175, 82, 222), (102, 38, 160)),
+    "teal": ((48, 196, 200), (12, 118, 130)),
+    "pink": ((255, 79, 130), (190, 24, 78)),
+    "yellow": ((255, 214, 10), (214, 140, 0)),
+    "red": ((255, 69, 58), (170, 22, 22)),
+    "indigo": ((94, 92, 230), (52, 44, 158)),
+    "slate": ((58, 66, 80), (32, 38, 48)),       # off / neutral
+    "grey": ((44, 48, 54), (30, 32, 36)),        # unavailable
+}
+
+
+def _rgb(c) -> tuple[int, int, int]:
+    if isinstance(c, str) and c.startswith("#") and len(c) == 7:
+        return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+    return tuple(c)
+
+
+def tile(tint="slate") -> Image.Image:
+    """A key background: rounded gradient tile with a soft top highlight. tint: a TINTS name,
+    a "#rrggbb" colour, or a (top, bottom) pair."""
+    if isinstance(tint, str) and tint in TINTS:
+        top, bot = TINTS[tint]
+    elif isinstance(tint, str):
+        base = _rgb(tint)
+        top, bot = base, tuple(int(v * 0.55) for v in base)
+    else:
+        top, bot = tint
+    grad = Image.new("RGB", (KEY, KEY))
+    gd = ImageDraw.Draw(grad)
+    for y in range(KEY):
+        t = y / (KEY - 1)
+        gd.line((0, y, KEY, y), fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bot)))
+    hl = Image.new("L", (KEY, KEY), 0)               # soft gloss fading down from the top
+    hd = ImageDraw.Draw(hl)
+    for y in range(int(KEY * 0.5)):
+        hd.line((0, y, KEY, y), fill=int(40 * (1 - y / (KEY * 0.5)) ** 1.6))
+    grad = Image.composite(Image.new("RGB", (KEY, KEY), (255, 255, 255)), grad, hl)
+    mask = Image.new("L", (KEY, KEY), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((3, 3, KEY - 4, KEY - 4), 18, fill=255)
     img = Image.new("RGB", (KEY, KEY), BG)
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle((4, 4, KEY - 5, KEY - 5), 16, fill=CARD)
-    color = active_color if on else TEXT
-    cy = KEY / 2 - (10 if label else 0)
-    icon(d, name, KEY / 2, cy, 52, color)
-    if name == "repeat1":
-        d.text((KEY / 2, cy + 1), "1", fill=color, font=fonts.get(20, True), anchor="mm")
-    if label:
-        p = Painter(img, fonts)
-        p.text((KEY / 2, KEY - 20), label, 16, active_color if on else GREY, anchor="mm", width=KEY - 14)
+    img.paste(grad, (0, 0), mask)
     return img
 
 
-def key_text(fonts: Fonts, title: str, sub: str = "", on: bool = False, dim: bool = False) -> Image.Image:
-    img = Image.new("RGB", (KEY, KEY), BG)
+def _shadowed(img: Image.Image, draw_fn) -> None:
+    """Draw with a faint dark offset copy first, so white icons stand out on bright tiles."""
+    sh = Image.new("L", img.size, 0)
+    draw_fn(ImageDraw.Draw(sh), 255, 2)
+    img.paste((0, 0, 0), None, sh.point(lambda v: int(v * 0.35)))
+    draw_fn(ImageDraw.Draw(img), None, 0)
+
+
+def key_icon(fonts: Fonts, name: str, label: str = "", on: bool = False, active_color=ACCENT,
+             tint: str | None = None, off_tint: str = "slate") -> Image.Image:
+    """An icon key. With `tint`, the tile takes that colour (when `on`, or always if off_tint is None)."""
+    if tint:
+        img = tile(tint if (on or off_tint is None) else off_tint)
+        color = TEXT if (on or off_tint is None) else (200, 208, 218)
+    else:
+        img = tile("slate")
+        color = active_color if on else TEXT
+    cy = KEY / 2 - (11 if label else 0)
+
+    def paint(d, fill, off):
+        icon(d, name, KEY / 2 + off, cy + off, 54, fill if fill is not None else color)
+        if name == "repeat1":
+            d.text((KEY / 2 + off, cy + 1 + off), "1", fill=fill if fill is not None else color,
+                   font=fonts.get(20, True), anchor="mm")
+    _shadowed(img, paint)
+    if label:
+        p = Painter(img, fonts)
+        p.text((KEY / 2, KEY - 19), label, 16, TEXT if tint and on else (200, 208, 218), bold=True, anchor="mm",
+               width=KEY - 14)
+    return img
+
+
+def key_ha(fonts: Fonts, label: str, sub: str, glyph: str | None, tint: str, dim: bool = False) -> Image.Image:
+    """A Home Assistant key: coloured tile, icon on top, label and state below."""
+    img = tile("grey" if dim else tint)
+    fg = (120, 126, 134) if dim else TEXT
+    if glyph:
+        _shadowed(img, lambda d, fill, off: icon(d, glyph, KEY / 2 + off, 40 + off, 40,
+                                                   fill if fill is not None else fg))
+    p = Painter(img, fonts)
+    p.text((KEY / 2, 84 if glyph else 52), label, 18, fg, bold=True, anchor="mm", width=KEY - 12)
+    if sub:
+        p.text((KEY / 2, 105 if glyph else 80), sub, 14, (110, 116, 124) if dim else (235, 240, 245), anchor="mm",
+               width=KEY - 12)
+    return img
+
+
+def key_text(fonts: Fonts, title: str, sub: str = "", on: bool = False, dim: bool = False,
+             tint: str | None = None) -> Image.Image:
+    img = tile("grey" if dim else tint if tint and (on or tint != "slate") else "blue" if on else "slate")
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle((4, 4, KEY - 5, KEY - 5), 16, fill=(31, 71, 102) if on else CARD,
-                        outline=ACCENT if on else None, width=3 if on else 0)
     p = Painter(img, fonts)
     words, lines = str(title).split(), []
     for w in words:                          # two lines of the title, then cut
@@ -115,7 +225,8 @@ def key_text(fonts: Fonts, title: str, sub: str = "", on: bool = False, dim: boo
     for i, ln in enumerate(lines):
         p.text((KEY / 2, y0 + i * 23), ln, 19, DIM if dim else TEXT, bold=True, anchor="mm", width=KEY - 14)
     if sub:
-        p.text((KEY / 2, KEY - 22), sub, 15, ACCENT if on else GREY, anchor="mm", width=KEY - 14)
+        p.text((KEY / 2, KEY - 22), sub, 15, (235, 240, 245) if (on or tint) and not dim else GREY, anchor="mm",
+               width=KEY - 14)
     return img
 
 
@@ -130,9 +241,11 @@ def key_cover(fonts: Fonts, cover: bytes | None, playing: bool) -> Image.Image:
             cover = None
     d = ImageDraw.Draw(img)
     if not cover:
-        d.rounded_rectangle((4, 4, KEY - 5, KEY - 5), 16, fill=CARD)
-        d.ellipse((30, 30, 90, 90), outline=DIM, width=5)
-        d.ellipse((54, 54, 66, 66), fill=DIM)
+        img = tile("indigo")
+        d = ImageDraw.Draw(img)
+        d.ellipse((28, 28, 92, 92), fill=(30, 30, 40))
+        d.ellipse((38, 38, 82, 82), outline=(70, 70, 90), width=2)
+        d.ellipse((52, 52, 68, 68), fill=(210, 80, 120))
     if not playing:                          # paused: darken and show the pause mark
         img = Image.blend(img, Image.new("RGB", img.size, (0, 0, 0)), 0.45)
         icon(ImageDraw.Draw(img), "pause", KEY / 2, KEY / 2, 40, TEXT)

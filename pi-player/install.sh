@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 
 apt-get update
 apt-get install -y --no-install-recommends mpv python3-aiohttp python3-pil python3-yaml \
-    fonts-dejavu-core squeezelite libhidapi-libusb0 python3-pip
+    fonts-dejavu-core fonts-roboto-unhinted squeezelite libhidapi-libusb0 python3-pip
 # Stream Deck library: Debian's package (0.9.1) predates the Stream Deck + dials and touch strip
 pip3 install --break-system-packages --no-deps 'streamdeck>=0.9.5'
 

@@ -26,9 +26,15 @@ GREEN = (102, 187, 106)
 AMBER = (255, 183, 77)
 RED = (255, 92, 122)
 
-FONT_DIRS = ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/TTF", "C:/Windows/Fonts"]
-REGULAR = ["DejaVuSans.ttf", "segoeui.ttf", "arial.ttf"]
-BOLD = ["DejaVuSans-Bold.ttf", "segoeuib.ttf", "arialbd.ttf"]
+# Barlow, as on the LCD screens since 2026-12-15 (X:\LCD_Display: every "roboto*" font name draws Barlow).
+# Not packaged in Debian: Barlow-Regular.ttf / Barlow-Bold.ttf (SIL OFL) go in /usr/local/share/fonts/barlow.
+# Then Roboto (fonts-roboto-unhinted), then DejaVu.
+FONT_DIRS = ["/usr/local/share/fonts/barlow", "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF",
+             "/usr/share/fonts/truetype/roboto/unhinted",
+             "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/TTF", "C:/Windows/Fonts",
+             os.path.expanduser("~/AppData/Local/Microsoft/Windows/Fonts")]
+REGULAR = ["Barlow-Regular.ttf", "Roboto-Regular.ttf", "DejaVuSans.ttf", "segoeui.ttf", "arial.ttf"]
+BOLD = ["Barlow-Bold.ttf", "Roboto-Bold.ttf", "DejaVuSans-Bold.ttf", "segoeuib.ttf", "arialbd.ttf"]
 
 
 def _find(names: list[str], override: str = "") -> str:

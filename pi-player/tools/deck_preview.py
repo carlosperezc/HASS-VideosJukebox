@@ -113,9 +113,27 @@ async def shots():
         c = Controller(Config(state_file="nul" if sys.platform == "win32" else "/dev/null"), ma, surf, fonts, page)
         await c.refresh()
         page.art = fake_cover() if on else None
-        c.page = "pc"
+        c.page = "PC"
         c.draw()
         out.append(device(surf, fonts, caption, PC_DIALS))
+
+    from mvdeck.pcpage import HaPage                     # a Home Assistant page (deck.pages)
+    ha = FakeHA(True)
+    ha.st.update({"light.salon": {"state": "on"}, "light.cuisine": {"state": "off"}, "light.chambre": {"state": "on"},
+                  "switch.cafe": {"state": "off"}, "switch.tv": {"state": "on"}, "scene.film": {"state": "x"},
+                  "script.bonne_nuit": {"state": "off"}, "light.garage": {"state": "unavailable"}})
+    lights = HaPage({"name": "Maison", "keys": [
+        {"label": "Salon", "entity": "light.salon"}, {"label": "Cuisine", "entity": "light.cuisine"},
+        {"label": "Chambre", "entity": "light.chambre"}, {"label": "Garage", "entity": "light.garage"},
+        {"label": "Café", "entity": "switch.cafe"}, {"label": "TV", "entity": "switch.tv"},
+        {"label": "Film", "entity": "scene.film"}, {"label": "Bonne nuit", "entity": "script.bonne_nuit"}]},
+        ha, None, fonts)
+    surf = FakeSurface()
+    c = Controller(Config(state_file="nul" if sys.platform == "win32" else "/dev/null"), ma, surf, fonts, None, [lights])
+    c.page = "Maison"
+    await c.refresh()
+    c.draw()
+    out.append(device(surf, fonts, "Home Assistant page (deck.pages)", ["–", "– / next page", "–", "pages"]))
 
     W = out[0].width
     sheet = Image.new("RGB", (W, sum(i.height for i in out)), (24, 24, 26))

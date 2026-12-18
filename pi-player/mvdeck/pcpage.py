@@ -45,6 +45,19 @@ log = logging.getLogger("mvdeck.pc")
 
 OFF_STATES = ("unavailable", "unknown", None)
 
+# Home Assistant domain -> (icon, tile colour when on, when off). A key's `color:` / `icon:` override them.
+DOMAIN_LOOK = {
+    "light": ("bulb", "yellow", "slate"),
+    "switch": ("power", "green", "slate"),
+    "input_boolean": ("power", "green", "slate"),
+    "fan": ("power", "teal", "slate"),
+    "button": ("dot", "blue", "blue"),
+    "input_button": ("dot", "blue", "blue"),
+    "scene": ("star", "purple", "purple"),
+    "script": ("bolt", "purple", "purple"),
+    "cover": ("dot", "teal", "slate"),
+}
+
 
 class HaPage:
     """A page of up to 8 keys driving Home Assistant entities."""
@@ -88,7 +101,11 @@ class HaPage:
         return img
 
     def _sub(self, ent: str, ok: bool, state: str | None) -> str:
-        return "unavailable" if not ok else "on" if state == "on" else "off" if state == "off" else ""
+        if not ok:
+            return "unavailable"
+        if ent.split(".")[0] in ("script", "scene", "button", "input_button"):
+            return ""                              # actions, not on/off things
+        return "on" if state == "on" else "off" if state == "off" else ""
 
 
     def available(self, entity: str | None) -> bool:
@@ -154,7 +171,12 @@ class HaPage:
             state = self._state(ent) if ent else None
             on = state == "on"
             sub = k.get("sub") or ("" if not ent else self._sub(ent, ok, state))
-            out.append(key_label(self.fonts, k.get("label", ""), sub, on=on, dim=not ok, icon=k.get("image")))
+            if k.get("image"):
+                out.append(key_label(self.fonts, k.get("label", ""), sub, on=on, dim=not ok, icon=k.get("image")))
+                continue
+            glyph, tint_on, tint_off = DOMAIN_LOOK.get((ent or "").split(".")[0], ("dot", "blue", "blue"))
+            tint = k.get("color") or (tint_on if on or tint_on == tint_off else tint_off)
+            out.append(ui.key_ha(self.fonts, k.get("label", ""), sub, k.get("icon") or glyph, tint, dim=not ok))
         while len(out) < 8:
             out.append(ui.key_blank())
         return out

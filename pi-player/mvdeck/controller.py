@@ -527,26 +527,28 @@ class Controller:
             for p in shown:
                 on = p.get("player_id") == self.pid
                 state = {"playing": "playing", "paused": "paused"}.get(p.get("state") or "", "")
-                out.append(ui.key_text(f, p["_name"], "selected" if on else state, on=on))
+                out.append(ui.key_text(f, p["_name"], "selected" if on else state, on=on,
+                                       tint="orange" if on else "slate"))
             while len(out) < (6 if more else 7):
                 out.append(ui.key_blank())
             if more:
-                out.append(ui.key_text(f, "More", "%d/%d" % (self.spk_page + 1, (len(self.players) + 5) // 6)))
-            out.append(ui.key_icon(f, "back", "Back"))
+                out.append(ui.key_text(f, "More", "%d/%d" % (self.spk_page + 1, (len(self.players) + 5) // 6),
+                                       tint="indigo"))
+            out.append(ui.key_icon(f, "back", "Back", tint="slate", off_tint=None))
             return out
         playing = self.q.get("state") == "playing"
         rep = self.q.get("repeat_mode") or "off"
         fav = self._is_fav(self._media())
         return [
             ui.key_cover(f, self.cover, playing or not self.q.get("current_item")),
-            ui.key_icon(f, "prev"),
-            ui.key_icon(f, "pause" if playing else "play"),
-            ui.key_icon(f, "next"),
-            ui.key_text(f, self.pl.get("_name") or "No speaker", "speaker", dim=not self.pl),
-            ui.key_icon(f, "shuffle", "Shuffle", on=bool(self.q.get("shuffle_enabled"))),
+            ui.key_icon(f, "prev", tint="blue", off_tint=None),
+            ui.key_icon(f, "pause" if playing else "play", tint="green", off_tint=None),
+            ui.key_icon(f, "next", tint="blue", off_tint=None),
+            ui.key_text(f, self.pl.get("_name") or "No speaker", "speaker", dim=not self.pl, tint="orange"),
+            ui.key_icon(f, "shuffle", "Shuffle", on=bool(self.q.get("shuffle_enabled")), tint="purple"),
             ui.key_icon(f, "repeat1" if rep == "one" else "repeat", {"off": "Repeat", "all": "All", "one": "One"}
-                        .get(rep, "Repeat"), on=rep != "off"),
-            ui.key_icon(f, "heart_on" if fav else "heart", "Liked" if fav else "Like", on=fav, active_color=ui.RED),
+                        .get(rep, "Repeat"), on=rep != "off", tint="teal"),
+            ui.key_icon(f, "heart_on" if fav else "heart", "Liked" if fav else "Like", on=fav, tint="pink"),
         ]
 
     @staticmethod
