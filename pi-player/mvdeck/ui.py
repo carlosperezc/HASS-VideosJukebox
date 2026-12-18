@@ -108,6 +108,13 @@ def icon(d: ImageDraw.ImageDraw, name: str, cx: float, cy: float, s: float, colo
         r = s * 0.3
         d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=w + 1)
         d.ellipse((cx - r * 0.45, cy - r * 0.45, cx + r * 0.45, cy + r * 0.45), fill=color)
+    elif name == "playlist":
+        for k in (-0.32, -0.04):
+            d.rectangle((cx - s * 0.44, cy + s * k - w / 2, cx + s * 0.2, cy + s * k + w / 2), fill=color)
+        d.rectangle((cx - s * 0.44, cy + s * 0.24 - w / 2, cx - s * 0.04, cy + s * 0.24 + w / 2), fill=color)
+        d.ellipse((cx + s * 0.06, cy + s * 0.14, cx + s * 0.3, cy + s * 0.38), fill=color)
+        d.rectangle((cx + s * 0.3 - w, cy - s * 0.36, cx + s * 0.3, cy + s * 0.26), fill=color)
+        d.line([(cx + s * 0.3, cy - s * 0.36), (cx + s * 0.46, cy - s * 0.24)], fill=color, width=w)
     elif name == "list":
         for k in (-0.3, 0, 0.3):
             d.rectangle((cx - s * 0.4, cy + s * k - w / 2, cx + s * 0.4, cy + s * k + w / 2), fill=color)
@@ -310,7 +317,7 @@ def _cover_bg(cover: bytes) -> Image.Image:
     shade = Image.new("L", STRIP)                     # 0 = keep, 255 = black
     sd = ImageDraw.Draw(shade)
     for x in range(w):
-        sd.line((x, 0, x, h), fill=int(175 - 70 * x / (w - 1)))
+        sd.line((x, 0, x, h), fill=int(165 - 45 * x / (w - 1)))
     band.paste((0, 0, 0), None, shade)
     return band
 
@@ -320,12 +327,32 @@ def sbar(p: Painter, x, y, w, h, frac, on=True):
     p.bar(x, y, w, h, frac, color=(255, 255, 255) if on else FAINT, track=BAR_TRACK)
 
 
+def ring(d: ImageDraw.ImageDraw, cx, cy, r, frac, on=True, width=5):
+    """A knob-style gauge: a 270-degree track with the value in white."""
+    box = (cx - r, cy - r, cx + r, cy + r)
+    d.arc(box, 135, 405, fill=(104, 84, 136), width=width)
+    frac = max(0.0, min(1.0, frac or 0))
+    if frac > 0:
+        d.arc(box, 135, 135 + 270 * frac, fill=(255, 255, 255) if on else FAINT, width=width)
+
+
+def _zone_box(d, z, active):
+    x = (z - 1) * ZONE
+    if active:
+        d.rounded_rectangle((x + 4, 42, x + ZONE - 4, 98), 10, fill=(22, 12, 38))
+    elif z > 1:
+        d.line((x, 50, x, 92), fill=SEP, width=1)
+    return x
+
+
 def strip(fonts: Fonts, s: dict) -> Image.Image:
-    """s: speaker, state, title, artist, pos, dur, volume, muted, zones overrides:
-         over1 {"label","value","frac"} shown in zone 1 while turning the volume dial
-         over2 {"label","value","frac"} seek target
-         queue {"label","title","sub"}   zone 3
-         lists {"label","title","sub"}   zone 4
+    """Top row: what is playing. Bottom row: one control above each dial (volume, position, queue,
+    playlists), lit while that dial is being turned.
+    s: speaker, title, artist, pos, dur, volume, muted, cover, and
+         over1 {"label","value","frac"} the volume being dialled in
+         over2 {"label","value","frac"} the seek target
+         queue {"label","title","sub","active"}   dial 3
+         lists {"label","title","sub","active"}   dial 4
          msg   a line that replaces the whole strip for a few seconds"""
     img = cover_bg(s.get("cover"))
     p = Painter(img, fonts)
@@ -334,43 +361,56 @@ def strip(fonts: Fonts, s: dict) -> Image.Image:
         p.text((400, 50), s["msg"], 30, TEXT, bold=True, anchor="mm", width=760)
         return img
 
-    # zones 1+2: now playing, or the volume/seek being dialled in
-    for z in (1, 2):
-        ov = s.get("over%d" % z)
-        if ov:
-            x = (z - 1) * ZONE
-            d.rounded_rectangle((x + 4, 4, x + ZONE - 4, 96), 12, fill=(22, 12, 38))
-            p.text((x + 14, 24), ov["label"], 16, SOFT, anchor="lm")
-            p.text((x + ZONE - 14, 24), ov["value"], 22, TEXT, bold=True, anchor="rm")
-            sbar(p, x + 14, 58, ZONE - 28, 14, ov.get("frac", 0))
-    if not s.get("over1") and not s.get("over2"):
-        title = s.get("title")
-        if title:
-            p.text((12, 22), title, 24, TEXT, bold=True, anchor="lm", width=376)
-            p.text((12, 50), s.get("artist") or "", 18, SOFT, anchor="lm", width=376)
-            pos, dur = s.get("pos") or 0, s.get("dur") or 0
-            p.text((12, 82), fmt_time(pos), 15, SOFT, anchor="lm")
-            sbar(p, 62, 76, 266, 10, (pos / dur) if dur else 0)
-            p.text((388, 82), "-" + fmt_time(max(0, dur - pos)) if dur else "", 15, SOFT, anchor="rm")
-        else:
-            p.text((12, 34), s.get("speaker") or "No speaker", 24, TEXT, bold=True, anchor="lm", width=376)
-            p.text((12, 66), "Nothing playing", 18, SOFT, anchor="lm")
-    elif not s.get("over1"):
-        p.text((12, 34), s.get("title") or "", 20, TEXT, bold=True, anchor="lm", width=176)
-        p.text((12, 64), "Vol %s%s" % (s.get("volume", "?"), " (muted)" if s.get("muted") else ""), 16, SOFT,
-               anchor="lm")
-    elif not s.get("over2"):
-        p.text((212, 34), s.get("title") or "", 20, TEXT, bold=True, anchor="lm", width=176)
-        p.text((212, 64), fmt_time(s.get("pos")) + " / " + fmt_time(s.get("dur")), 16, SOFT, anchor="lm")
+    # top row: title · artist, speaker on the right
+    spk = s.get("speaker") or "No speaker"
+    title = s.get("title")
+    if title:
+        tf = fonts.get(22, True)
+        tw = min(d.textlength(title, font=tf), 500)
+        p.text((14, 21), title, 22, TEXT, bold=True, anchor="lm", width=500)
+        if s.get("artist") and tw < 480:
+            p.text((14 + tw + 12, 22), s["artist"], 17, SOFT, anchor="lm", width=600 - tw - 12)
+    else:
+        p.text((14, 21), "Nothing playing", 22, TEXT, bold=True, anchor="lm")
+    p.text((786, 22), spk, 14, FAINT, anchor="rm", width=170)
 
-    # zones 3 and 4: queue and playlists
-    for z, key in ((3, "queue"), (4, "lists")):
-        x = (z - 1) * ZONE
+    # dial 1: volume knob
+    ov = s.get("over1")
+    x = _zone_box(d, 1, bool(ov))
+    vol = s.get("volume")
+    try:
+        vol = int(ov["frac"] * 100) if ov else int(vol)
+    except (TypeError, ValueError):
+        vol = None
+    muted = bool(s.get("muted")) and not ov
+    icon(d, "speaker", x + 26, 70, 26, (255, 214, 120) if muted else TEXT)
+    p.text((x + 48, 56), "Muted" if muted else "Volume", 13, (255, 214, 120) if muted else FAINT, anchor="lm")
+    p.text((x + 48, 79), "%d%%" % vol if vol is not None else "–", 20, TEXT, bold=True, anchor="lm")
+    ring(d, x + 166, 70, 20, (vol or 0) / 100, on=not muted)
+
+    # dial 2: position / seek
+    ov = s.get("over2")
+    x = _zone_box(d, 2, bool(ov))
+    pos, dur = (s.get("pos") or 0), (s.get("dur") or 0)
+    if ov:
+        p.text((x + 14, 56), "Seek to", 13, (255, 255, 255), anchor="lm")
+        p.text((x + ZONE - 14, 56), ov["value"], 17, TEXT, bold=True, anchor="rm")
+        sbar(p, x + 14, 76, ZONE - 28, 10, ov.get("frac", 0))
+    else:
+        p.text((x + 14, 56), fmt_time(pos) if title else "", 14, SOFT, anchor="lm")
+        p.text((x + ZONE - 14, 56), "-" + fmt_time(max(0, dur - pos)) if title and dur else "", 14, SOFT,
+               anchor="rm")
+        sbar(p, x + 14, 76, ZONE - 28, 10, (pos / dur) if dur and title else 0)
+
+    # dials 3 and 4: queue and playlists
+    for z, key, glyph in ((3, "queue", "list"), (4, "lists", "playlist")):
         zz = s.get(key) or {}
-        d.line((x, 12, x, 88), fill=SEP, width=1)
-        p.text((x + 12, 18), zz.get("label", ""), 14, (255, 255, 255) if zz.get("active") else FAINT, anchor="lm", width=ZONE - 20)
-        p.text((x + 12, 48), zz.get("title", ""), 19, TEXT, bold=True, anchor="lm", width=ZONE - 20)
-        p.text((x + 12, 76), zz.get("sub", ""), 15, SOFT, anchor="lm", width=ZONE - 20)
+        x = _zone_box(d, z, bool(zz.get("active")))
+        icon(d, glyph, x + 24, 70, 24, TEXT)
+        p.text((x + 44, 52), zz.get("label", ""), 12, (255, 255, 255) if zz.get("active") else FAINT, anchor="lm",
+               width=ZONE - 52)
+        p.text((x + 44, 71), zz.get("title", ""), 16, TEXT, bold=True, anchor="lm", width=ZONE - 52)
+        p.text((x + 44, 89), zz.get("sub", ""), 12, SOFT, anchor="lm", width=ZONE - 52)
     return img
 
 
