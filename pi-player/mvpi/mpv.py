@@ -19,14 +19,27 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 
+def rss_mb(pid: int) -> int:
+    """Resident memory of a process in MB (0 if unknown, e.g. not on Linux)."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
 class MpvError(Exception):
     pass
 
 
 class Mpv:
     def __init__(self, args: list[str], socket_path: str,
-                 on_event: Callable[[dict], Awaitable[None]] | None = None):
+                 on_event: Callable[[dict], Awaitable[None]] | None = None, max_rss_mb: int = 0):
         self.args = args
+        self.max_rss_mb = max_rss_mb   # restart mpv above this (0: never); the Pi freezes when it swaps
         self.socket_path = socket_path
         self.on_event = on_event
         self.proc: asyncio.subprocess.Process | None = None
@@ -51,7 +64,7 @@ class Mpv:
                 self.ready.set()
                 if self.on_event:
                     await self.on_event({"event": "mpv-started"})
-                await self.proc.wait()
+                await self._wait_or_too_big()
             except Exception as err:  # noqa: BLE001
                 log.error("mpv IPC failed: %s", err)
                 with contextlib.suppress(ProcessLookupError):
@@ -63,6 +76,22 @@ class Mpv:
             if self.on_event:
                 await self.on_event({"event": "mpv-stopped"})
             await asyncio.sleep(3)
+
+    async def _wait_or_too_big(self) -> None:
+        """Wait for mpv to end; kill it first if its memory passes max_rss_mb."""
+        if not self.max_rss_mb:
+            await self.proc.wait()
+            return
+        while self.proc.returncode is None:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.proc.wait(), 2)
+                return
+            mb = rss_mb(self.proc.pid)
+            if mb > self.max_rss_mb:
+                log.error("mpv uses %d MB (limit %d): restarting it", mb, self.max_rss_mb)
+                with contextlib.suppress(ProcessLookupError):
+                    self.proc.kill()
+                await self.proc.wait()
 
     async def _connect(self) -> None:
         for _ in range(100):                       # mpv creates the socket a moment after starting

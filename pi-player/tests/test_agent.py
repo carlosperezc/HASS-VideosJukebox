@@ -206,3 +206,23 @@ def test_rotation_maps_the_landscape_layout_onto_a_portrait_screen():
     assert (x, y) == (W - 100, H - 40)
     assert rotate_box(img, 5, 6, W, H, 0)[1:] == (5, 6)
     assert [margin_side(r) for r in (0, 90, 180, 270)] == ["right", "bottom", "left", "top"]
+
+
+def test_mpv_is_killed_when_it_grows_too_big(monkeypatch):
+    import asyncio
+    import sys
+    from mvpi import mpv as mpvmod
+
+    async def go():
+        m = mpvmod.Mpv([], "unused", max_rss_mb=100)
+        m.proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(30)")
+        sizes = iter([50, 80, 150])
+        monkeypatch.setattr(mpvmod, "rss_mb", lambda pid: next(sizes, 150))
+        await asyncio.wait_for(m._wait_or_too_big(), 15)
+        return m.proc.returncode
+    assert asyncio.run(go()) is not None
+
+
+def test_rss_mb_unknown_pid():
+    from mvpi.mpv import rss_mb
+    assert rss_mb(999999999) == 0

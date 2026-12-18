@@ -63,9 +63,11 @@ class Config:
     mpv_args: list[str] = field(default_factory=lambda: [
         "mpv", "--vo=gpu", "--gpu-context=drm", "--hwdec=v4l2m2m-copy,auto-safe", "--fullscreen",
         "--no-osc", "--osd-level=0", "--no-input-default-bindings", "--input-vo-keyboard=no",
-        "--audio-device=alsa/default", "--cache=yes", "--demuxer-max-bytes=64MiB",
+        "--audio-device=alsa/default", "--cache=yes", "--demuxer-max-bytes=32MiB",
+        "--demuxer-max-back-bytes=8MiB",
         "--keep-open=no", "--msg-level=all=warn"])
     mpv_socket: str = "/run/mvpi/mpv.sock"
+    mpv_max_mb: int = 400           # restart mpv above this much memory (the Pi 2 has 920 MB and freezes when it swaps)
     shm_dir: str = "/dev/shm"
     ha_url: str = "http://homeassistant.local:8123"
     ha_poll_s: float = 5
@@ -95,7 +97,7 @@ class Agent:
     def __init__(self, cfg: Config, token: str = "", mpv: Mpv | None = None):
         self.cfg = cfg
         self.token = token
-        self.mpv = mpv or Mpv(cfg.mpv_args, cfg.mpv_socket, self.on_mpv)
+        self.mpv = mpv or Mpv(cfg.mpv_args, cfg.mpv_socket, self.on_mpv, cfg.mpv_max_mb)
         self.mpv.on_event = self.on_mpv
         self.fonts = Fonts(cfg.font, cfg.font_bold)
         self.clients: set[web.WebSocketResponse] = set()
