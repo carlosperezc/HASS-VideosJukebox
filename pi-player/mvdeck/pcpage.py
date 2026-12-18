@@ -1,4 +1,15 @@
-"""The "PC" page: Home Assistant buttons (lights, switches, the PC's app launchers) and the PC's
+"""Home Assistant pages for the deck.
+
+HaPage: 8 keys driving Home Assistant entities (deck.pages in the config, one entry per page):
+  pages:
+    - name: Lights
+      keys:
+        - {label: Salon, entity: light.salon}
+        - {label: Scene, entity: scene.movie}
+
+PcPage (deck.pc): the same keys, plus the PC's now playing and volume on the strip and dial 1.
+
+The "PC" page: Home Assistant buttons (lights, switches, the PC's app launchers) and the PC's
 now playing and volume from PC Monitor (X:\\PC_Monitor\\pccontrol.py).
 
 An entity that is unavailable (the PC is off, a light unplugged) greys its key out and ignores presses.
@@ -13,7 +24,7 @@ config.yaml, deck.pc:
   media: hackintosh           # PC Monitor's node: sensor.<node>_media_title, image.<node>_media_art, ...
   volume_step: 2
 
-Dials: 1 the PC's volume (push: mute). The strip: the PC's now playing; tap above dial 1 = previous,
+Dials: 1 the PC's volume (push: mute); 2 (push) is the deck's next page. The strip: the PC's now playing; tap above dial 1 = previous,
 2-3 = play/pause, 4 = next.
 """
 from __future__ import annotations
@@ -35,61 +46,56 @@ log = logging.getLogger("mvdeck.pc")
 OFF_STATES = ("unavailable", "unknown", None)
 
 
-class PcPage:
-    def __init__(self, cfg: dict, ha, session: aiohttp.ClientSession, fonts: Fonts):
+class HaPage:
+    """A page of up to 8 keys driving Home Assistant entities."""
+
+    def __init__(self, cfg: dict, ha, session: aiohttp.ClientSession | None, fonts: Fonts, name: str = ""):
         self.cfg = cfg or {}
+        self.name = str(self.cfg.get("name") or name or "Home")
         self.ha, self.session, self.fonts = ha, session, fonts
         self.keys_cfg = list(self.cfg.get("keys") or [])[:8]
-        node = self.cfg.get("media", "hackintosh")
-        self.e_title = f"sensor.{node}_media_title"
-        self.e_art = f"image.{node}_media_art"
-        self.e_vol = f"number.{node}_volume"
-        self.e_mute = f"switch.{node}_mute"
-        self.e_btn = {a: f"button.{node}_media_{a}" for a in ("play_pause", "next", "previous")}
-        self.step = int(self.cfg.get("volume_step", 2))
         self.states: dict[str, dict | None] = {}
-        self.art: bytes | None = None
-        self.art_key: str | None = None
-        self.vol_target: int | None = None
-        self.vol_at = 0.0
         self.msg: tuple[str, float] | None = None
-        self.on_change = lambda: None             # the controller redraws
+        self.on_change = lambda: None
 
-    # ---------------------------------------------------------------- reading
     def entities(self) -> list[str]:
-        ids = [k["entity"] for k in self.keys_cfg if k.get("entity")]
-        return ids + [self.e_title, self.e_art, self.e_vol, self.e_mute]
+        return [k["entity"] for k in self.keys_cfg if k.get("entity")]
 
     async def refresh(self):
-        if not self.ha:
-            return
-        self.states = await self.ha.states(self.entities())
-        art = self.states.get(self.e_art)
-        key = None
-        pic = ((art or {}).get("attributes") or {}).get("entity_picture")
-        if art and art.get("state") not in OFF_STATES and pic:
-            key = pic + "#" + str(art.get("state"))       # the URL stays the same when the cover changes
-        if key != self.art_key:
-            self.art_key = key
-            self.art = await self._fetch(key.split("#")[0]) if key else None
+        if self.ha:
+            self.states = await self.ha.states(self.entities())
 
-    async def _fetch(self, path: str) -> bytes | None:
-        url = path if path.startswith("http") else self.ha.url + path
-        try:
-            async with self.session.get(url, headers=self.ha.headers, ssl=self.ha.ssl,
-                                        timeout=aiohttp.ClientTimeout(total=10)) as r:
-                return await r.read() if r.status == 200 else None
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            return None
+    def playing(self) -> bool:
+        return False
+
+    def dial_turn(self, i: int, steps: int):
+        return None
+
+    def dial_push(self, i: int, pressed: bool):
+        return None
+
+    def touch(self, kind: str, x: int):
+        return None
+
+    def strip(self, page_hint: str = "") -> Image.Image:
+        img = Image.new("RGB", ui.STRIP, BG)
+        p = Painter(img, self.fonts)
+        if self.msg and self.msg[1] > time.time():
+            p.text((400, 50), self.msg[0], 28, TEXT, bold=True, anchor="mm", width=760)
+            return img
+        p.text((400, 38), self.name, 30, TEXT, bold=True, anchor="mm", width=760)
+        p.text((400, 74), page_hint, 15, DIM, anchor="mm", width=760)
+        return img
+
+    def _sub(self, ent: str, ok: bool, state: str | None) -> str:
+        return "unavailable" if not ok else "on" if state == "on" else "off" if state == "off" else ""
+
 
     def available(self, entity: str | None) -> bool:
         if not entity:
             return True
         st = self.states.get(entity)
         return bool(st) and st.get("state") not in ("unavailable", None)
-
-    def pc_online(self) -> bool:
-        return self.available(self.e_title)
 
     # ---------------------------------------------------------------- actions
     async def press(self, i: int):
@@ -133,6 +139,79 @@ class PcPage:
             domain, svc = step["service"].split(".", 1)
             await self.ha.call(domain, svc, dict(step.get("data") or {}))
 
+    def say(self, text: str, secs: float = 3):
+        self.msg = (text, time.time() + secs)
+
+    def _state(self, ent: str) -> str | None:
+        st = self.states.get(ent)
+        return st.get("state") if st else None
+
+    def key_images(self) -> list[Image.Image]:
+        out = []
+        for k in self.keys_cfg:
+            ent = k.get("entity")
+            ok = self.available(ent)
+            state = self._state(ent) if ent else None
+            on = state == "on"
+            sub = k.get("sub") or ("" if not ent else self._sub(ent, ok, state))
+            out.append(key_label(self.fonts, k.get("label", ""), sub, on=on, dim=not ok, icon=k.get("image")))
+        while len(out) < 8:
+            out.append(ui.key_blank())
+        return out
+
+
+class PcPage(HaPage):
+    def __init__(self, cfg: dict, ha, session: aiohttp.ClientSession | None, fonts: Fonts):
+        super().__init__(cfg, ha, session, fonts, name="PC")
+        node = self.cfg.get("media", "hackintosh")
+        self.e_title = f"sensor.{node}_media_title"
+        self.e_art = f"image.{node}_media_art"
+        self.e_vol = f"number.{node}_volume"
+        self.e_mute = f"switch.{node}_mute"
+        self.e_btn = {a: f"button.{node}_media_{a}" for a in ("play_pause", "next", "previous")}
+        self.step = int(self.cfg.get("volume_step", 2))
+        self.art: bytes | None = None
+        self.art_key: str | None = None
+        self.vol_target: int | None = None
+        self.vol_at = 0.0
+
+    # ---------------------------------------------------------------- reading
+    def entities(self) -> list[str]:
+        return super().entities() + [self.e_title, self.e_art, self.e_vol, self.e_mute]
+
+    def playing(self) -> bool:
+        return ((self.states.get(self.e_title) or {}).get("attributes") or {}).get("state") == "playing"
+
+    async def refresh(self):
+        if not self.ha:
+            return
+        self.states = await self.ha.states(self.entities())
+        art = self.states.get(self.e_art)
+        key = None
+        pic = ((art or {}).get("attributes") or {}).get("entity_picture")
+        if art and art.get("state") not in OFF_STATES and pic:
+            key = pic + "#" + str(art.get("state"))       # the URL stays the same when the cover changes
+        if key != self.art_key:
+            self.art_key = key
+            self.art = await self._fetch(key.split("#")[0]) if key else None
+
+    async def _fetch(self, path: str) -> bytes | None:
+        url = path if path.startswith("http") else self.ha.url + path
+        try:
+            async with self.session.get(url, headers=self.ha.headers, ssl=self.ha.ssl,
+                                        timeout=aiohttp.ClientTimeout(total=10)) as r:
+                return await r.read() if r.status == 200 else None
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None
+
+    def _sub(self, ent: str, ok: bool, state: str | None) -> str:
+        if not ok and ent.split(".")[1].startswith(self.cfg.get("media", "hackintosh")):
+            return "PC off"
+        return super()._sub(ent, ok, state)
+
+    def pc_online(self) -> bool:
+        return self.available(self.e_title)
+
     async def media(self, action: str):
         ent = self.e_btn[action]
         if not self.pc_online():
@@ -158,9 +237,6 @@ class PcPage:
             return
         await self.ha.call("switch", "toggle", {"entity_id": self.e_mute})
 
-    def say(self, text: str, secs: float = 3):
-        self.msg = (text, time.time() + secs)
-
     # ---------------------------------------------------------------- events from the controller
     def dial_turn(self, i: int, steps: int):
         if i == 0:
@@ -170,8 +246,6 @@ class PcPage:
     def dial_push(self, i: int, pressed: bool):
         if pressed and i == 0:
             return self.mute()
-        if pressed and i == 1:
-            return self.media("play_pause")
         return None
 
     def touch(self, kind: str, x: int):
@@ -179,26 +253,6 @@ class PcPage:
         return self.media({0: "previous", 3: "next"}.get(zone, "play_pause"))
 
     # ---------------------------------------------------------------- drawing
-    def _state(self, ent: str) -> str | None:
-        st = self.states.get(ent)
-        return st.get("state") if st else None
-
-    def key_images(self) -> list[Image.Image]:
-        out = []
-        for k in self.keys_cfg:
-            ent = k.get("entity")
-            ok = self.available(ent)
-            state = self._state(ent) if ent else None
-            on = state == "on"
-            sub = k.get("sub") or ("" if not ent else
-                                   "PC off" if not ok and ent.split(".")[1].startswith(self.cfg.get("media", "hackintosh"))
-                                   else "unavailable" if not ok
-                                   else "on" if on else "off" if state == "off" else "")
-            out.append(key_label(self.fonts, k.get("label", ""), sub, on=on, dim=not ok, icon=k.get("image")))
-        while len(out) < 8:
-            out.append(ui.key_blank())
-        return out
-
     def strip(self, page_hint: str = "") -> Image.Image:
         f = self.fonts
         img = Image.new("RGB", ui.STRIP, BG)

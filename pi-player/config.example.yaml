@@ -38,7 +38,7 @@ deck:                               # Stream Deck + on this Pi's USB (mvdeck); t
   brightness: 70
   dim_brightness: 10
   dim_after_s: 300                  # untouched and nothing playing
-  pc:                               # the PC page (swipe the strip): Home Assistant keys + the PC's media/volume
+  pc:                               # the PC page (push dial 2): Home Assistant keys + the PC's media/volume
     media: hackintosh               # PC Monitor's node name (X:\PC_Monitor controls)
     keys:                           # 8 keys, top row first; greyed out while their entity is unavailable
       - {label: Claude, entity: button.hackintosh_launch_claude}
@@ -49,3 +49,8 @@ deck:                               # Stream Deck + on this Pi's USB (mvdeck); t
       - {label: Screenshot, entity: button.hackintosh_screenshot}
       - {label: Apple Music, entity: button.hackintosh_launch_applemusic}
       - {label: VS Code, entity: button.hackintosh_launch_vscode}
+  pages:                            # more Home Assistant pages after PC (push dial 2 to go through them)
+    # - name: Lights
+    #   keys:                       # up to 8; same key settings as the PC page
+    #     - {label: Salon, entity: light.salon}
+    #     - {label: Film, entity: scene.film}

@@ -31,8 +31,8 @@ def fake_cover():
     return b.getvalue()
 
 
-MUSIC_DIALS = ["volume / mute", "seek / play", "queue / jump", "playlists / add"]
-PC_DIALS = ["PC volume / mute", "– / play-pause", "–", "pages"]
+MUSIC_DIALS = ["volume / mute", "seek / next page", "queue / jump", "playlists / add"]
+PC_DIALS = ["PC volume / mute", "– / next page", "–", "pages"]
 
 
 def device(surf: FakeSurface, fonts: Fonts, caption: str, dials=MUSIC_DIALS) -> Image.Image:
@@ -97,7 +97,7 @@ async def shots():
     from test_deck import FakeHA
     from mvdeck.pcpage import PcPage
     keys = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8"))["deck"]["pc"]["keys"]
-    for on, caption in ((True, "PC page (swipe the strip): PC on"), (False, "PC page: PC off, its keys greyed out")):
+    for on, caption in ((True, "PC page (push dial 2): PC on"), (False, "PC page: PC off, its keys greyed out")):
         ha = FakeHA(on)
         ha.st.update({"switch.0x000d6ffffefc326b": {"state": "on"}, "light.wled_cadre": {"state": "unavailable"},
                       "light.wled_bureau_2": {"state": "off"}})

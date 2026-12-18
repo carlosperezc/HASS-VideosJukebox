@@ -293,7 +293,7 @@ def test_config_section(tmp_path):
 
 
 # ---------------------------------------------------------------- the PC page
-from mvdeck.pcpage import PcPage                         # noqa: E402
+from mvdeck.pcpage import HaPage, PcPage                 # noqa: E402
 
 PC_KEYS = [{"label": "Claude", "entity": "button.hackintosh_launch_claude"},
            {"label": "Écrans", "entity": "switch.ecrans"},
@@ -345,7 +345,7 @@ def test_swipe_flips_to_the_pc_page_and_its_keys_work(tmp_path):
         await c.refresh()
         c.touch("drag", 600, 50, 300)                    # swipe left
         await settle(c)
-        assert c.page == "pc"
+        assert c.page == "PC"
         for k in (0, 1, 2):
             c.key(k, True)
             await settle(c)
@@ -408,3 +408,38 @@ def test_image_url_uses_proxy_id_and_a_valid_size():
     assert ma.image_url(item, 240) == "http://ma:8095/imageproxy/abc?size=256"
     del item["image"]["proxy_id"]
     assert ma.image_url(item, 100).endswith("&size=160")
+
+
+def test_push_dial_2_goes_through_all_pages_and_ha_pages_work(tmp_path):
+    ma, surf, ha = FakeMA(), FakeSurface(), FakeHA(True)
+    ha.st["light.salon"] = {"state": "off"}
+    ha.st["scene.film"] = {"state": "2026-12-17"}
+    pc = PcPage({"keys": PC_KEYS, "media": "hackintosh"}, ha, None, Fonts())
+    lights = HaPage({"name": "Lights", "keys": [{"label": "Salon", "entity": "light.salon"},
+                                                 {"label": "Film", "entity": "scene.film"}]}, ha, None, Fonts())
+    cfg = Config(default_player="Salon", state_file=str(tmp_path / "s.json"))
+    c = Controller(cfg, ma, surf, Fonts(), pc, [lights])
+    seen = []
+
+    async def go():
+        await c.refresh()
+        for _ in range(3):
+            seen.append(c.page)
+            c.dial_push(1, True)
+            c.dial_push(1, False)
+            await settle(c)
+        seen.append(c.page)
+        c.dial_push(1, True)                     # to PC, then Lights
+        c.dial_push(1, True)
+        await settle(c)
+        c.key(0, True)
+        c.key(1, True)
+        c.key(5, True)                           # no key there: nothing
+        await settle(c)
+    run(go())
+    assert seen == ["music", "PC", "Lights", "music"]
+    assert c.page == "Lights"
+    assert ("homeassistant", "toggle", {"entity_id": "light.salon"}) in ha.calls
+    assert ("scene", "turn_on", {"entity_id": "scene.film"}) in ha.calls
+    assert not any(cmd.endswith("play_pause") for cmd, _ in ma.calls)   # dial 2 no longer plays/pauses
+    assert surf.strip.size == ui.STRIP and len(lights.key_images()) == 8

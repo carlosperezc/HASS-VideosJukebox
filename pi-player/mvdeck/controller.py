@@ -3,7 +3,7 @@
 Music page
   keys    [cover: play/pause] [prev] [play/pause] [next]
           [speaker: pick]     [shuffle] [repeat] [like]
-  dial 1  volume (push: mute)          dial 2  seek (push: play/pause)
+  dial 1  volume (push: mute)          dial 2  seek (push: next page)
   dial 3  scroll the queue (push: jump to it)
   dial 4  scroll the playlists (push: play it, hold: add the current track to it)
   strip   now playing + progress | queue | playlists; tap zones 1-2 = play/pause, 3/4 = like pushing dial 3/4
@@ -12,7 +12,9 @@ Speakers page (from the speaker key)
   keys 0-5 the speakers, 6 more (if any), 7 back. Picking one moves the music there if it was playing.
 
 PC page (deck.pc in the config, see pcpage.py): Home Assistant keys and the PC's media and volume.
-Swipe the touch strip left or right to go between the music and PC pages (on the PC page, dial 4 too).
+Home Assistant pages (deck.pages): 8 keys each, for lights, switches, scenes, scripts...
+Pages go music -> PC -> deck.pages in order. Next page: push dial 2 (on every page), or swipe the strip
+left (right: previous). On the Home Assistant pages dial 4 turns through the pages too.
 
 Hardware-free: the surface (real deck or a fake in tests) gets PIL images; events come in through
 key() / dial_turn() / dial_push() / touch().
@@ -62,12 +64,15 @@ class Config:
     ha_url: str = ""                                   # from home_assistant.url (the PC page)
     ha_verify_ssl: bool = True
     pc: dict = field(default_factory=dict)             # the PC page; empty = no PC page
+    pages: list[dict] = field(default_factory=list)    # Home Assistant pages: {name, keys: [...]}, after PC
 
 
 class Controller:
-    def __init__(self, cfg: Config, ma: MusicAssistant, surface: Surface, fonts: Fonts, pc=None):
+    def __init__(self, cfg: Config, ma: MusicAssistant, surface: Surface, fonts: Fonts, pc=None,
+                 ha_pages: list | None = None):
         self.cfg, self.ma, self.surface, self.fonts = cfg, ma, surface, fonts
         self.pc = pc                       # pcpage.PcPage or None
+        self.ha_pages = ([pc] if pc else []) + list(ha_pages or [])   # pcpage.HaPage, after music
         self.pc_read_at = 0.0
         self.page = "music"
         self.spk_page = 0
@@ -133,11 +138,23 @@ class Controller:
     def qid(self) -> str | None:
         return self.q.get("queue_id") or self.pid
 
+    def hp(self):
+        """The Home Assistant page shown now, or None (music / speakers)."""
+        for pg in self.ha_pages:
+            if pg.name == self.page:
+                return pg
+        return None
+
     async def refresh(self):
-        if self.pc and (self.page == "pc" or time.time() - self.pc_read_at > 15):
+        hp = self.hp()
+        todo = [hp] if hp else []
+        if self.pc and self.pc is not hp and time.time() - self.pc_read_at > 15:
+            todo.append(self.pc)           # the PC's now playing keeps the deck awake
+        if self.pc in todo:
             self.pc_read_at = time.time()
+        for pg in todo:
             try:
-                await self.pc.refresh()
+                await pg.refresh()
             except Exception:  # noqa: BLE001
                 log.exception("Home Assistant refresh failed")
         try:
@@ -185,8 +202,9 @@ class Controller:
         if not pressed:
             return
         self._touch()
-        if self.page == "pc":
-            self._run(self.pc.press(i))
+        hp = self.hp()
+        if hp:
+            self._run(hp.press(i))
         elif self.page == "speakers":
             self._speaker_key(i)
         else:
@@ -201,11 +219,12 @@ class Controller:
     def dial_turn(self, i: int, steps: int):
         self._touch()
         now = time.time()
-        if self.page == "pc":
+        hp = self.hp()
+        if hp:
             if i == 3:
                 self.flip(1 if steps > 0 else -1)
             else:
-                c = self.pc.dial_turn(i, steps)
+                c = hp.dial_turn(i, steps)
                 if c:
                     self._run(c)
             self.draw()
@@ -234,8 +253,13 @@ class Controller:
 
     def dial_push(self, i: int, pressed: bool):
         self._touch()
-        if self.page == "pc":
-            c = self.pc.dial_push(i, pressed)
+        if i == 1:                         # dial 2: next page, everywhere
+            if pressed:
+                self.flip(1)
+            return
+        hp = self.hp()
+        if hp:
+            c = hp.dial_push(i, pressed)
             if c:
                 self._run(c)
             return
@@ -251,22 +275,19 @@ class Controller:
             return
         if i == 0:
             self._run(self._mute())
-        elif i == 1:
-            self._run(self._play_pause())
         elif i == 2:
             self._run(self._jump())
 
     def pages(self) -> list[str]:
-        return ["music", "pc"] if self.pc else ["music"]
+        return ["music"] + [pg.name for pg in self.ha_pages]
 
     def flip(self, direction: int):
         """Next/previous page (the speakers page counts as music)."""
         pages = self.pages()
         cur = pages.index(self.page) if self.page in pages else 0
         self.page = pages[(cur + direction) % len(pages)]
-        if self.page == "pc":
-            self.pc_read_at = 0.0
-            self._run(asyncio.sleep(0))        # refresh now
+        if self.hp():
+            self._run(asyncio.sleep(0))        # refresh now (it reads the page shown)
         self.draw()
 
     def touch(self, kind: str, x: int, y: int = 0, x_out: int | None = None):
@@ -276,8 +297,11 @@ class Controller:
             if x_out is not None and abs(int(x_out) - int(x)) >= 100:
                 self.flip(1 if int(x_out) < int(x) else -1)
             return
-        if self.page == "pc":
-            self._run(self.pc.touch(kind, x))
+        hp = self.hp()
+        if hp:
+            c = hp.touch(kind, x)
+            if c:
+                self._run(c)
             return
         zone = min(3, max(0, int(x) // ui.ZONE))
         if self.page != "music":
@@ -494,8 +518,9 @@ class Controller:
 
     def keys(self) -> list[Image.Image]:
         f = self.fonts
-        if self.page == "pc":
-            return self.pc.key_images()
+        hp = self.hp()
+        if hp:
+            return hp.key_images()
         if self.page == "speakers":
             shown, more = self._spk_slice()
             out = []
@@ -534,16 +559,17 @@ class Controller:
             if self.sent.get(i) != sig:
                 self.surface.set_key(i, img)
                 self.sent[i] = sig
-        if self.page == "pc":
-            img = self.pc.strip("Swipe for music")
+        hp = self.hp()
+        if hp:
+            pages = self.pages()
+            img = hp.strip("Page %d/%d · push dial 2: next page" % (pages.index(self.page) + 1, len(pages)))
         else:
             img = ui.strip(self.fonts, self.strip_state())
         sig = self._sig(img)
         if self.sent.get("strip") != sig:
             self.surface.set_strip(img)
             self.sent["strip"] = sig
-        pc_playing = bool(self.pc) and ((self.pc.states.get(self.pc.e_title) or {}).get("attributes") or {}) \
-            .get("state") == "playing"
+        pc_playing = any(pg.playing() for pg in self.ha_pages)
         idle = time.time() - self.touched > self.cfg.dim_after_s and self.q.get("state") != "playing" \
             and not pc_playing
         want = self.cfg.dim_brightness if idle else self.cfg.brightness

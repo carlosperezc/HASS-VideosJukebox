@@ -71,7 +71,7 @@ No Companion, no PC: `mvdeck.service` talks to Music Assistant directly (its HTT
 | Keys, top row | | cover (play/pause), previous, play/pause, next |
 | Keys, bottom row | | speaker (opens the speakers page), shuffle, repeat (off/all/one), like |
 | Dial 1 | volume | mute |
-| Dial 2 | seek (5 s a step, applied when you stop) | play/pause |
+| Dial 2 | seek (5 s a step, applied when you stop) | **next page** (on every page) |
 | Dial 3 | scroll the queue | jump to that track |
 | Dial 4 | scroll the playlists | play it; **hold** 1 s: add the current track to it |
 | Touch strip | | tap above dials 1-2: play/pause; above 3/4: same as pushing that dial; long press above 4: add |
@@ -82,10 +82,28 @@ untouched with nothing playing. Unplugging and replugging is fine: the service f
 The library is `streamdeck` from PyPI (>= 0.9.5; Debian's 0.9.1 has no Stream Deck + support), using
 `libhidapi-libusb0`. `50-streamdeck.rules` lets the `plugdev` group open the deck.
 
+### Pages
+
+The pages go music → PC (`deck.pc`) → your Home Assistant pages (`deck.pages`, in order) → music.
+**Push dial 2** for the next page, on any page. Swiping the strip left/right also works, and on the
+PC and Home Assistant pages turning dial 4 goes through the pages. The strip shows the page's name
+and number.
+
+Home Assistant pages: up to 8 keys each, with the same key settings as the PC page below.
+
+```yaml
+deck:
+  pages:
+    - name: Lights
+      keys:
+        - {label: Salon, entity: light.salon}              # toggles; amber while on
+        - {label: Film, entity: scene.film}                # scene/script: turn_on
+        - {label: Garage, entity: cover.garage, service: cover.toggle}
+```
+
 ### The PC page
 
-Swipe the touch strip left or right (or turn dial 4 on the PC page) to switch between the music page
-and the PC page, set in `deck.pc`. It replaces what the Stream Deck did on the PC with Companion:
+The PC page, set in `deck.pc`, replaces what the Stream Deck did on the PC with Companion:
 
 - **Keys:** any Home Assistant entity. A button entity is pressed; a light or switch is toggled
   (lit amber while on); `service:` calls another service; `then:` adds steps, such as an HTTP call to
@@ -94,7 +112,7 @@ and the PC page, set in `deck.pc`. It replaces what the Stream Deck did on the P
   (`X:\PC_Monitor`, `controls:`). When the PC is off they are unavailable, so those keys grey out and
   the strip says "PC is off". Lights and switches keep working.
 - **Strip:** the PC's cover, song, progress and volume. Tap above dial 1 = previous, 2-3 = play/pause,
-  4 = next. **Dial 1:** the PC's volume (push: mute). **Dial 2 push:** play/pause.
+  4 = next. **Dial 1:** the PC's volume (push: mute).
 - `image: /etc/mvpi/icons/x.png` on a key shows a picture instead of the label.
 
 Preview without the hardware: `python pi-player/tools/deck_preview.py` → `docs/images/deck-preview.png`.

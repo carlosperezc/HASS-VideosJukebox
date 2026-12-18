@@ -50,15 +50,23 @@ async def amain(path: str):
     surface = StreamDeckSurface(loop)
     async with aiohttp.ClientSession() as session:
         fonts = Fonts()
-        pc = None
-        if cfg.pc and cfg.ha_url:
+        pc, pages = None, []
+        if (cfg.pc or cfg.pages) and cfg.ha_url:
             from mvpi.ha import HomeAssistant
-            from .pcpage import PcPage
+            from .pcpage import HaPage, PcPage
             ha_token = os.environ.get("HA_TOKEN", "").strip()
             if not ha_token:
-                log.error("HA_TOKEN is empty: the PC page needs it (/etc/mvpi/mvpi.env)")
-            pc = PcPage(cfg.pc, HomeAssistant(cfg.ha_url, ha_token, session, cfg.ha_verify_ssl), session, fonts)
-        ctrl = Controller(cfg, MusicAssistant(cfg.ma_url, token, session), surface, fonts, pc)
+                log.error("HA_TOKEN is empty: the PC and Home Assistant pages need it (/etc/mvpi/mvpi.env)")
+            ha = HomeAssistant(cfg.ha_url, ha_token, session, cfg.ha_verify_ssl)
+            pc = PcPage(cfg.pc, ha, session, fonts) if cfg.pc else None
+            names = {"music", "speakers"} | ({pc.name} if pc else set())
+            for n, pg in enumerate(cfg.pages, 1):
+                page = HaPage(pg, ha, session, fonts, name="Page %d" % n)
+                while page.name in names:          # page names must differ: they identify the page
+                    page.name += " "
+                names.add(page.name)
+                pages.append(page)
+        ctrl = Controller(cfg, MusicAssistant(cfg.ma_url, token, session), surface, fonts, pc, pages)
         surface.ctrl = ctrl
         poller = asyncio.create_task(ctrl.run())
         try:
