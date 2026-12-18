@@ -96,11 +96,32 @@ class Painter:
     def text(self, xy, s, size, color=TEXT, bold=False, anchor="la", width: int | None = None):
         font = self.f.get(size, bold)
         s = str(s)
+        if s[:2] in ("↓ ", "↑ "):                  # Barlow has no arrows: draw them as shapes
+            self._arrow_text(xy, s[0] == "↑", s[2:], font, size, color, anchor)
+            return
         if width is not None and self.d.textlength(s, font=font) > width:
             while s and self.d.textlength(s + "…", font=font) > width:
                 s = s[:-1]
             s = s.rstrip() + "…"
         self.d.text(xy, s, fill=color, font=font, anchor=anchor)
+
+    def _arrow_text(self, xy, up, rest, font, size, color, anchor):
+        x, y = xy
+        aw, gap = size * 0.5, size * 0.3
+        total = aw + gap + self.d.textlength(rest, font=font)
+        left = x if anchor[0] == "l" else x - total / 2 if anchor[0] == "m" else x - total
+        tx = left + aw + gap
+        self.d.text((tx, y), rest, fill=color, font=font, anchor="l" + anchor[1])
+        b = self.d.textbbox((tx, y), "0", font=font, anchor="l" + anchor[1])
+        top, bot = b[1], b[3]
+        cx, sw = left + aw / 2, max(2, size // 9)
+        head = aw * 0.9
+        if up:
+            self.d.polygon([(cx, top), (cx - aw / 2, top + head), (cx + aw / 2, top + head)], fill=color)
+            self.d.rectangle((cx - sw / 2, top + head - 1, cx + sw / 2, bot), fill=color)
+        else:
+            self.d.polygon([(cx, bot), (cx - aw / 2, bot - head), (cx + aw / 2, bot - head)], fill=color)
+            self.d.rectangle((cx - sw / 2, top, cx + sw / 2, bot - head + 1), fill=color)
 
     def bar(self, x, y, w, h, frac, color=ACCENT, track=TRACK):
         r = h // 2
