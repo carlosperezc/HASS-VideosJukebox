@@ -43,6 +43,16 @@ if [ -f /etc/default/squeezelite ] && ! grep -q '^SB_EXTRA_ARGS=.*-C' /etc/defau
 fi
 
 cp "$HERE/squeezelite.service" /etc/systemd/system/   # replaces the init script (name with a space)
+# The bar screen's own EDID (480x1920), pinned: an HDMI audio extractor in between can otherwise
+# hand the Pi its own TV modes, and the screen shows nothing or a tiled picture.
+install -D -m 644 "$HERE/edid/barscreen.bin" /usr/lib/firmware/edid/barscreen.bin
+install -m 755 "$HERE/edid/initramfs-hook" /etc/initramfs-tools/hooks/barscreen-edid
+update-initramfs -u -k all
+grep -q edid_firmware /boot/firmware/cmdline.txt || \
+    sed -i '1s|$| drm.edid_firmware=HDMI-A-1:edid/barscreen.bin|' /boot/firmware/cmdline.txt
+mkdir -p /etc/systemd/journald.conf.d     # keep logs across reboots (Raspberry Pi OS keeps them in RAM)
+printf '[Journal]\nStorage=persistent\n' > /etc/systemd/journald.conf.d/90-persistent.conf
+
 systemctl daemon-reload
 systemctl enable mvpi mvdeck squeezelite
 systemctl restart squeezelite mvpi mvdeck

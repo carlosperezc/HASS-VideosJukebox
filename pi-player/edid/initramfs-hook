@@ -1,0 +1,8 @@
+#!/bin/sh
+# Put the bar screen EDID in the initramfs: vc4 loads there and reads drm.edid_firmware.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+mkdir -p "$DESTDIR/usr/lib/firmware/edid"
+cp /usr/lib/firmware/edid/barscreen.bin "$DESTDIR/usr/lib/firmware/edid/"
