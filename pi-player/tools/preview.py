@@ -47,11 +47,19 @@ MUSIC = {"player": "Bar screen", "title": "Bohemian Rhapsody", "artist": "Queen"
          "state": "playing", "cover": cover()}
 
 
+WX = {"cond": "partlycloudy", "place": "Laval", "temp": -1, "unit": "°C", "feels": -3.9, "humidity": 78,
+      "pressure": 1019, "pressure_unit": "hPa", "wind": 8.1, "wind_unit": "km/h", "bearing": 112,
+      "visibility": 10, "visibility_unit": "km", "clouds": 75, "hi": 1, "lo": -6, "precip": 20,
+      "sunrise": "07:27", "sunset": "16:15", "night": False}
+
+
 def main(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     fonts = Fonts()
     now = datetime(2026, 12, 17, 20, 41)
-    render("idle", PanelData(now=now, pc=PC, weather="-4 °C, cloudy"), fonts, (1920, 462),
+    import math
+    net = [(800 + 700 * math.sin(i / 9) + (2400 if i == 100 else 0), 40 + 30 * math.cos(i / 5)) for i in range(120)]
+    render("idle", PanelData(now=now, pc=PC, weather="-4 °C, cloudy", wx=WX, net=net), fonts, (1920, 480),
            "HACKINTOSH").save(out / "idle.png")
     screen = Image.new("RGB", (1920, 462), (0, 0, 0))
     vid = Image.new("RGB", (820, 462), (60, 60, 60))

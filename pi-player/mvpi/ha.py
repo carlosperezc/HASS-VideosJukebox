@@ -29,6 +29,20 @@ class HomeAssistant:
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return None
 
+    async def forecast(self, entity_id: str) -> dict:
+        """Today's daily forecast (temperature = high, templow, precipitation_probability), or {}."""
+        try:
+            async with self.session.post(f"{self.url}/api/services/weather/get_forecasts?return_response",
+                                         headers=self.headers, json={"entity_id": entity_id, "type": "daily"},
+                                         ssl=self.ssl, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                if r.status != 200:
+                    return {}
+                body = await r.json()
+            days = ((body.get("service_response") or {}).get(entity_id) or {}).get("forecast") or []
+            return days[0] if days else {}
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, AttributeError, TypeError):
+            return {}
+
     async def entity_ids(self) -> list[str]:
         """Every entity id Home Assistant has (one larger request: used rarely)."""
         try:
@@ -166,3 +180,34 @@ def weather_text(st: dict | None) -> str:
     t = a.get("temperature")
     cond = str(st["state"]).replace("partlycloudy", "partly cloudy").replace("-", " ")
     return f"{t:.0f} {a.get('temperature_unit', '°C')}, {cond}" if isinstance(t, (int, float)) else cond
+
+
+def _local_hm(iso: str | None) -> str:
+    if not iso:
+        return ""
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(iso).astimezone().strftime("%H:%M")
+    except ValueError:
+        return ""
+
+
+def weather_info(st: dict | None, sun: dict | None = None, fc: dict | None = None) -> dict | None:
+    """Weather details for the gadget layout, from a weather entity, sun.sun and the day's forecast."""
+    if not st or st.get("state") in (None, "unavailable", "unknown"):
+        return None
+    a = st.get("attributes") or {}
+    sa = (sun or {}).get("attributes") or {}
+    fc = fc or {}
+    return {
+        "cond": st.get("state"), "place": a.get("friendly_name", ""),
+        "temp": a.get("temperature"), "unit": a.get("temperature_unit", "°C"),
+        "feels": a.get("apparent_temperature"), "humidity": a.get("humidity"),
+        "pressure": a.get("pressure"), "pressure_unit": a.get("pressure_unit", "hPa"),
+        "wind": a.get("wind_speed"), "wind_unit": a.get("wind_speed_unit", "km/h"), "bearing": a.get("wind_bearing"),
+        "visibility": a.get("visibility"), "visibility_unit": a.get("visibility_unit", "km"),
+        "clouds": a.get("cloud_coverage"),
+        "hi": fc.get("temperature"), "lo": fc.get("templow"), "precip": fc.get("precipitation_probability"),
+        "sunrise": _local_hm(sa.get("next_rising")), "sunset": _local_hm(sa.get("next_setting")),
+        "night": (sun or {}).get("state") == "below_horizon",
+    }

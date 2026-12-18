@@ -9,6 +9,7 @@ Assistant: the PC's vitals, and what Music Assistant plays on this Pi (squeezeli
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import io
 import logging
@@ -102,6 +103,10 @@ class Agent:
         self.mpv.on_event = self.on_mpv
         self.fonts = Fonts(cfg.font, cfg.font_bold)
         self._disk_ids: dict[str, str] = {}
+        self.net: collections.deque = collections.deque(maxlen=120)   # 10 min at 5 s
+        self.wx: dict | None = None
+        self._fc: dict = {}
+        self._fc_at = -1e9
         self._disk_ids_at = -1e9
         self.clients: set[web.WebSocketResponse] = set()
         self.current: dict | None = None     # {"id", "meta", "entry"} of the stream on screen
@@ -227,7 +232,7 @@ class Agent:
             video = {**m, "position": float(m.get("start") or 0) + await self.position()}
         toast = self.toast if time.monotonic() < self.toast_until else None
         return PanelData(now=datetime.now(), pc=self.pc, video=video, music=self.music, toast=toast,
-                         weather=self.weather)
+                         weather=self.weather, wx=self.wx, net=list(self.net))
 
     async def draw_panel(self) -> None:
         if not self.mpv.ready.is_set():
@@ -238,7 +243,7 @@ class Agent:
             k: v for k, v in data.video.items() if k != "position"}),
             int((data.video or {}).get("position") or 0), repr(data.music and {
                 k: (int(v) if k == "position" and v else v) for k, v in data.music.items() if k != "cover"}),
-            data.toast, data.weather)
+            data.toast, data.weather, repr(data.wx), self.mode == "idle" and tuple(data.net[-2:]))
         if key == self._shown:
             return
         img = await asyncio.to_thread(render, self.mode, data, self.fonts, (w, h), self.cfg.pc_name)
@@ -313,10 +318,16 @@ class Agent:
             self._disk_ids_at = time.monotonic()        # find the disks' real entity names (10 min apart)
             self._disk_ids = hamod.pc_disk_ids(await self.ha.entity_ids(), self.cfg.pc_prefix, disks)
         ids = hamod.pc_entities(self.cfg.pc_prefix, disks, self._disk_ids)
-        ids += [e for e in (self.cfg.music_player, self.cfg.weather) if e]
+        ids += [e for e in (self.cfg.music_player, self.cfg.weather) if e] + ["sun.sun"]
         st = await self.ha.states(ids)
         self.pc = hamod.pc_from_states(st, self.cfg.pc_prefix, disks, self._disk_ids)
+        self.net.append((self.pc.get("down"), self.pc.get("up")) if self.pc else (None, None))
         self.weather = hamod.weather_text(st.get(self.cfg.weather)) if self.cfg.weather else ""
+        if self.cfg.weather and time.monotonic() - self._fc_at > 1800:
+            self._fc_at = time.monotonic()           # today's high / low / rain chance, every 30 min
+            self._fc = await self.ha.forecast(self.cfg.weather)
+        self.wx = hamod.weather_info(st.get(self.cfg.weather), st.get("sun.sun"), self._fc) \
+            if self.cfg.weather else None
         was_playing = bool(self.music and self.music.get("state") == "playing")
         music = hamod.music_from_state(st.get(self.cfg.music_player)) if self.cfg.music_player else None
         if music:

@@ -67,6 +67,8 @@ class PanelData:
     music: dict | None = None       # Music Assistant on this Pi: title, artist, album, position, duration, cover
     toast: tuple[str, str] | None = None
     weather: str = ""
+    wx: dict | None = None          # weather details for the gadget layout (ha.weather_info)
+    net: list = field(default_factory=list)   # recent (down, up) kB/s, oldest first
 
 
 def fmt_time(s: float | None) -> str:
@@ -249,19 +251,20 @@ def toast(p: Painter, data: PanelData, w):
 # ---------------------------------------------------------------- layouts
 
 def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -> Image.Image:
+    """Desktop-gadget style: analog clock and date | weather | month calendar | PC meter."""
+    from . import gadgets as g
     w, h = size
-    img = Image.new("RGB", size, BG)
+    img = Image.new("RGB", size, (6, 8, 12))
     p = Painter(img, fonts)
-    clock(p, 40, 60, data)
-    pc = data.pc
-    if not pc:
-        pc_offline(p, 470, 24, w - 494, h - 48, pc_name)
-    else:
-        cw = 560
-        cpu_block(p, pc, 470, 24, cw, h - 48)
-        dw = (w - 470 - cw - 24 * 3) // 2
-        disks_block(p, pc, 470 + cw + 24, 24, dw, h - 48)
-        procs_block(p, pc, 470 + cw + 48 + dw, 24, dw, h - 48)
+    cs = min(300, h - 190)
+    g.analog_clock(img, data.now, 200, 22 + cs // 2, cs)
+    g.big_date(p, data.now, 200, 22 + cs + 14)
+    sep = (34, 40, 50)
+    for sx in (400, 925, 1395):
+        p.d.line((sx, 30, sx, h - 30), fill=sep, width=1)
+    g.weather_block(p, data.wx, data.now, 430, 18, 465, h - 36)
+    g.calendar_block(p, data.now, 950, 22, 420, h - 44)
+    g.pc_meter(p, data.pc, data.net, pc_name, 1420, 20, w - 1450, h - 40)
     toast(p, data, w)
     return img
 

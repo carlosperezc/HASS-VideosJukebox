@@ -258,3 +258,21 @@ def test_pc_sensors_named_after_their_display_names_are_found():
     pc = ha.pc_from_states(st, "sensor.h_", ["c"], ids)
     assert pc["down"] == 541 and pc["up"] == 20 and pc["top_cpu"][0]["name"] == "a"
     assert pc["disks"] == [{"mount": "C:", "label": "WINDOWS", "used": 69.5, "free": 283.5}]
+
+
+def test_gadget_idle_layout_draws_with_and_without_data():
+    from datetime import datetime
+    from mvpi.panel import Fonts, PanelData, render
+    sun = {"state": "above_horizon", "attributes": {"next_rising": "2026-12-18T12:27:19+00:00",
+                                                     "next_setting": "2026-12-18T21:15:46+00:00"}}
+    wx = ha.weather_info({"state": "rainy", "attributes": {"temperature": 3, "friendly_name": "Laval",
+                                                          "wind_bearing": 200, "humidity": 80}},
+                         sun, {"temperature": 5, "templow": -1, "precipitation_probability": 70})
+    assert wx["hi"] == 5 and wx["lo"] == -1 and wx["precip"] == 70 and wx["sunrise"] and not wx["night"]
+    assert ha.weather_info({"state": "unavailable"}) is None
+    pc = {"cpu": 12, "ram": 40, "ram_used": 25.6, "ram_total": 64, "down": 900, "up": 20,
+          "disks": [{"mount": "C:", "label": "WINDOWS", "used": 70, "free": 280}]}
+    for data in (PanelData(now=datetime(2026, 12, 17, 20, 41), pc=pc, wx=wx, net=[(1, 2), (500, 30), (None, None)]),
+                 PanelData(now=datetime(2026, 2, 1, 0, 0))):
+        img = render("idle", data, Fonts(), (1920, 480), "HACKINTOSH")
+        assert img.size == (1920, 480)
