@@ -263,11 +263,19 @@ class Agent:
 
     # ------------------------------------------------------------------ mpv events
 
+    async def _send_started(self) -> None:
+        try:
+            await self.send("started", position=await self.position())
+        except Exception:  # noqa: BLE001
+            log.exception("Could not report the start of playback")
+
     async def on_mpv(self, msg: dict) -> None:
         ev = msg.get("event")
         cur = self.current
         if ev == "playback-restart" and cur:
-            await self.send("started", position=await self.position())
+            # not awaited here: this runs inside mpv's reader, which must stay free to deliver the
+            # answer to the position request (awaiting it here waited 5 s for a timeout every time)
+            self._started_task = asyncio.create_task(self._send_started())
         elif ev == "end-file" and cur:
             entry = msg.get("playlist_entry_id")
             if entry is not None and cur.get("entry") is not None and entry != cur["entry"]:

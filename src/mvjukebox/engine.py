@@ -24,8 +24,8 @@ from pathlib import Path, PurePosixPath
 
 from mvjukebox.config import Settings
 from mvjukebox.kodi import VIDEO_PLAYLIST, Kodi, KodiError
-from mvjukebox.ma import MusicAssistant, Playlist, Track
-from mvjukebox.matcher import Matcher, MatchResult, Video, track_key
+from mvjukebox.ma import MAError, MusicAssistant, Playlist, Track
+from mvjukebox.matcher import Matcher, MatchResult, Video, artist_variants, title_variants, track_key
 from mvjukebox.players import Player, Players
 from mvjukebox.scraper import ScraperRunner
 from mvjukebox.search import LibrarySearch
@@ -113,6 +113,7 @@ class Engine:
         self._refresh_soon: asyncio.Task | None = None
         self.artwork: bytes | None = None   # picture of what is playing (episode, else show cover)
         self.artwork_version = 0
+        self.ma_covers: dict[int, str] = {}  # musicvideoid -> Music Assistant cover id, from the playlists
         self._art_task: asyncio.Task | None = None
 
         self.kodi_connected = False         # playback Kodi reachable (drives HA availability)
@@ -187,6 +188,7 @@ class Engine:
 
         matched_ids: dict[str, list[int]] = {}
         stats: dict[str, PlaylistStats] = {}
+        self.ma_covers = {}
         for lname in sorted(wanted):
             p = by_name.get(lname)
             if p is None:
@@ -314,6 +316,8 @@ class Engine:
             r: MatchResult = matcher.match(t)
             if r.video:
                 st.matched += 1
+                if t.image:
+                    self.ma_covers.setdefault(r.video.musicvideoid, t.image)
                 if r.video.musicvideoid not in seen:
                     seen.add(r.video.musicvideoid)
                     ids.append(r.video.musicvideoid)
@@ -872,6 +876,8 @@ class Engine:
         except (KodiError, ValueError) as err:
             log.info("No artwork for %s %s: %s", entry.kind, entry.video_id, err)
             data = None
+        if not data and entry.kind == "video":       # none in Kodi: the song's cover in Music Assistant
+            data = await self._ma_cover(entry.video_id)
         if not data:                                # none in Kodi: a title card, not the last item's picture
             from . import titlecard
             np = self._describe(entry)
@@ -881,6 +887,27 @@ class Engine:
             self.artwork = data
             self.artwork_version += 1
             await self.publish()
+
+    async def _ma_cover(self, video_id: int) -> bytes | None:
+        """Cover of the song in Music Assistant: from the playlist it was matched in, else found
+        by title in the library with the same artist (videos of Kodi-only mixes)."""
+        if self.ma is None:
+            return None
+        image = self.ma_covers.get(video_id)
+        v = self.videos.get(video_id)
+        try:
+            if not image and v and v.title:
+                titles = set(title_variants(v.title))
+                artists = artist_variants(v.artists)
+                for t in await self.ma.search_tracks(v.title):
+                    if t.image and titles & set(title_variants(t.title)) and artists & artist_variants(t.artists):
+                        image = t.image
+                        break
+                self.ma_covers[video_id] = image   # "" too: do not search again
+            return await self.ma.image(image) if image else None
+        except MAError as err:
+            log.info("No Music Assistant cover for video %s: %s", video_id, err)
+            return None
 
     async def _on_av_start(self) -> None:
         if not self.active:

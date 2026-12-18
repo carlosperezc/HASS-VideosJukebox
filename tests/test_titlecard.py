@@ -15,3 +15,11 @@ def test_title_card_is_a_jpeg_16_9():
 def test_long_names_and_missing_fields():
     assert titlecard.render("A" * 200, "B" * 300, None, "episode")
     assert titlecard.render("", "", None)
+
+
+def test_cover_id_prefers_the_track_thumb_then_the_album():
+    from mvjukebox.ma import cover_id
+    track = {"metadata": {"images": [{"type": "fanart", "proxy_id": "f"}, {"type": "thumb", "proxy_id": "t"}]}}
+    assert cover_id(track) == "t"
+    assert cover_id({"album": {"image": {"type": "thumb", "proxy_id": "a"}}}) == "a"
+    assert cover_id({"name": "x"}) == ""

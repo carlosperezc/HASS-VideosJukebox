@@ -16,6 +16,7 @@ class Track:
     title: str
     artists: tuple[str, ...]
     album: str = ""
+    image: str = ""                         # Music Assistant image id of the cover, "" if none
 
 
 @dataclass(frozen=True)
@@ -70,5 +71,38 @@ class MusicAssistant:
             artists = tuple(a.get("name") for a in t.get("artists") or [] if a.get("name"))
             album = (t.get("album") or {}).get("name") or ""
             if t.get("name") and artists:
-                tracks.append(Track(title=t["name"], artists=artists, album=album))
+                tracks.append(Track(title=t["name"], artists=artists, album=album, image=cover_id(t)))
         return tracks
+
+    async def search_tracks(self, query: str, limit: int = 10) -> list[Track]:
+        """Tracks of the Music Assistant library whose name matches `query`."""
+        res = await self.command("music/search", search_query=query, media_types=["track"],
+                                 limit=limit, library_only=True) or {}
+        out = []
+        for t in res.get("tracks") or []:
+            artists = tuple(a.get("name") for a in t.get("artists") or [] if a.get("name"))
+            if t.get("name"):
+                out.append(Track(title=t["name"], artists=artists,
+                                 album=(t.get("album") or {}).get("name") or "", image=cover_id(t)))
+        return out
+
+    async def image(self, image_id: str, size: int = 512) -> bytes | None:
+        """A cover through Music Assistant's image proxy (size 0, 80, 160, 256, 512 or 1024)."""
+        try:
+            resp = await self._http.get(f"/imageproxy/{image_id}", params={"size": size})
+        except httpx.HTTPError as err:
+            raise MAError(f"Cannot reach Music Assistant for a cover: {err!r}") from err
+        ok = resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image/")
+        return resp.content if ok and resp.content else None
+
+
+def cover_id(item: dict) -> str:
+    """Image id of a track's cover: its own thumb, else its album's."""
+    for src in (item, item.get("album") or {}):
+        for img in (src.get("metadata") or {}).get("images") or []:
+            if img.get("type") == "thumb" and img.get("proxy_id"):
+                return img["proxy_id"]
+        img = src.get("image") or {}
+        if isinstance(img, dict) and img.get("proxy_id"):
+            return img["proxy_id"]
+    return ""
