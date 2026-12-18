@@ -104,6 +104,9 @@ class Agent:
         self.mpv.on_event = self.on_mpv
         self.fonts = Fonts(cfg.font, cfg.font_bold)
         self._disk_ids: dict[str, str] = {}
+        self.frame: bytes | None = None          # a frame of the playing video (GET /frame)
+        self.frame_n = 0
+        self._bg: set[asyncio.Task] = set()
         self.net: collections.deque = collections.deque(maxlen=120)   # 10 min at 5 s
         self.wx: dict | None = None
         self.cpu_hist: collections.deque = collections.deque(maxlen=120)
@@ -148,8 +151,27 @@ class Agent:
         self.paused = False
         self._idle_at = None
         await self.set_mode("video")
+        self._grab_frame_later(self.current)
         log.info("Playing %s – %s%s", self.current["meta"].get("artist"), self.current["meta"].get("title"),
                  " (from %ss)" % int(self.current["meta"].get("start") or 0) if body.get("seek") else "")
+
+    def _grab_frame_later(self, cur: dict, after: float = 8) -> None:
+        """A frame of the video, a few seconds in, for the Stream Deck's cover key (GET /frame)."""
+        async def grab():
+            await asyncio.sleep(after)
+            if self.current is not cur:
+                return
+            path = os.path.join(self.cfg.shm_dir, "frame.jpg")
+            try:
+                await self.mpv.command("screenshot-to-file", path, "video", timeout=10)
+                with open(path, "rb") as f:
+                    self.frame = f.read()
+                self.frame_n += 1
+            except (MpvError, OSError) as err:
+                log.info("No video frame: %s", err)
+        t = asyncio.ensure_future(grab())
+        self._bg.add(t)
+        t.add_done_callback(self._bg.discard)
 
     async def pause(self, pause: bool) -> None:
         if self.current:
@@ -394,7 +416,8 @@ class Agent:
         app.add_routes([
             web.post("/play", self.h_play), web.post("/pause", self.h_pause), web.post("/stop", self.h_stop),
             web.post("/notify", self.h_notify), web.post("/caption", self.h_caption),
-            web.get("/status", self.h_status), web.get("/events", self.h_events)])
+            web.get("/status", self.h_status), web.get("/events", self.h_events),
+            web.get("/frame", self.h_frame), web.post("/volume", self.h_volume)])
         return app
 
     async def h_play(self, req: web.Request) -> web.Response:
@@ -426,10 +449,31 @@ class Agent:
 
     async def h_status(self, req: web.Request) -> web.Response:
         state = "idle" if not self.current else "paused" if self.paused else "playing"
+        video = None
+        if self.current:
+            m = self.current["meta"]
+            video = {k: m.get(k) for k in ("artist", "title", "year", "mix", "kind", "duration", "up_next")}
+            video["position"] = float(m.get("start") or 0) + await self.position()
+        vol = None
+        with contextlib.suppress(MpvError):
+            vol = await self.mpv.get("volume", None)
         return web.json_response({"name": self.cfg.name, "state": state,
                                   "id": self.current["id"] if self.current else None,
                                   "position": await self.position(), "mode": self.mode,
-                                  "music": bool(self.music)})
+                                  "music": bool(self.music), "video": video,
+                                  "volume": round(vol) if isinstance(vol, (int, float)) else None,
+                                  "frame": self.frame_n if self.current and self.frame else 0})
+
+    async def h_frame(self, req: web.Request) -> web.Response:
+        if not (self.current and self.frame):
+            raise web.HTTPNotFound()
+        return web.Response(body=self.frame, content_type="image/jpeg")
+
+    async def h_volume(self, req: web.Request) -> web.Response:
+        """{"volume": 0-100}: the video's own volume (mpv), for the Stream Deck's volume dial."""
+        vol = max(0, min(100, int((await req.json()).get("volume", 100))))
+        await self.mpv.set("volume", vol)
+        return web.json_response({"ok": True, "volume": vol})
 
     async def h_events(self, req: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20)

@@ -50,8 +50,8 @@ async def amain(path: str):
     surface = StreamDeckSurface(loop)
     async with aiohttp.ClientSession() as session:
         fonts = Fonts()
-        pc, pages = None, []
-        if (cfg.pc or cfg.pages) and cfg.ha_url:
+        pc, pages, ha = None, [], None
+        if cfg.ha_url:
             from mvpi.ha import HomeAssistant
             from .pcpage import HaPage, PcPage
             ha_token = os.environ.get("HA_TOKEN", "").strip()
@@ -66,7 +66,7 @@ async def amain(path: str):
                     page.name += " "
                 names.add(page.name)
                 pages.append(page)
-        ctrl = Controller(cfg, MusicAssistant(cfg.ma_url, token, session), surface, fonts, pc, pages)
+        ctrl = Controller(cfg, MusicAssistant(cfg.ma_url, token, session), surface, fonts, pc, pages, ha)
         surface.ctrl = ctrl
         poller = asyncio.create_task(ctrl.run())
         try:

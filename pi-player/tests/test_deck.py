@@ -88,6 +88,14 @@ class FakeSurface:
         self.brightness = pct
 
 
+@pytest.fixture(autouse=True)
+def no_bar_screen_agent(monkeypatch):
+    """No real agent in tests: the deck sees no video unless a test fakes one."""
+    async def none(self, method, path, body=None):
+        return None
+    monkeypatch.setattr(Controller, "_agent", none)
+
+
 @pytest.fixture
 def env(tmp_path):
     ma = FakeMA()
@@ -443,3 +451,40 @@ def test_push_dial_2_goes_through_all_pages_and_ha_pages_work(tmp_path):
     assert ("scene", "turn_on", {"entity_id": "scene.film"}) in ha.calls
     assert not any(cmd.endswith("play_pause") for cmd, _ in ma.calls)   # dial 2 no longer plays/pauses
     assert surf.strip.size == ui.STRIP and len(lights.key_images()) == 8
+
+
+def test_music_page_follows_the_video_playing_on_the_bar_screen(tmp_path):
+    ma, surf, ha = FakeMA(), FakeSurface(), FakeHA(True)
+    cfg = Config(default_player="Salon", state_file=str(tmp_path / "s.json"))
+    c = Controller(cfg, ma, surf, Fonts(), None, [], ha)
+    agent = {"state": "playing", "volume": 80, "frame": 0,
+             "video": {"artist": "Madonna", "title": "Ray of Light", "year": 1998, "mix": "2000s",
+                       "duration": 304, "position": 105, "up_next": ["Coldplay – God Put a Smile Upon Your Face"]}}
+    posts = []
+
+    async def fake_agent(method, path, body=None):
+        if method == "POST":
+            posts.append((path, body))
+            return {"ok": True}
+        return agent if path == "/status" else None
+    c._agent = fake_agent
+
+    async def go():
+        await c.refresh()
+        c.draw()
+        st = c.video_strip_state()
+        assert st["title"] == "Ray of Light" and st["artist"] == "Madonna · 1998"
+        assert st["queue"]["title"] == "God Put a Smile Upon Your Face" and st["queue"]["sub"] == "Coldplay"
+        c.key(2, True)                          # play/pause: the video, not Music Assistant
+        c.key(3, True)                          # next: the jukebox
+        c.key(1, True)
+        c.dial_turn(0, -5)                      # volume: the video's
+        await settle(c, 0.4)
+        agent["state"], agent["video"] = "idle", None
+        await c.refresh()
+    run(go())
+    assert ("/pause", {"pause": True}) in posts and ("/volume", {"volume": 70}) in posts
+    assert ("button", "press", {"entity_id": "button.jukebox_next"}) in ha.calls
+    assert ("button", "press", {"entity_id": "button.jukebox_previous"}) in ha.calls
+    assert not any(cmd.startswith("player_queues/") for cmd, _ in ma.calls)
+    assert c.video is None and not c.vmode()              # back to Music Assistant

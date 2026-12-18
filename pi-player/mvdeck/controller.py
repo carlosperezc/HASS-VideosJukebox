@@ -65,12 +65,18 @@ class Config:
     ha_verify_ssl: bool = True
     pc: dict = field(default_factory=dict)             # the PC page; empty = no PC page
     pages: list[dict] = field(default_factory=list)    # Home Assistant pages: {name, keys: [...]}, after PC
+    agent_url: str = "http://127.0.0.1:8090"           # the bar screen's agent: what video the jukebox plays here
 
 
 class Controller:
     def __init__(self, cfg: Config, ma: MusicAssistant, surface: Surface, fonts: Fonts, pc=None,
-                 ha_pages: list | None = None):
+                 ha_pages: list | None = None, ha=None):
         self.cfg, self.ma, self.surface, self.fonts = cfg, ma, surface, fonts
+        self.ha = ha                       # mvpi.ha.HomeAssistant: the jukebox's buttons
+        self.video: dict | None = None     # the music video playing on this Pi (agent /status), or None
+        self.frame: bytes | None = None
+        self.frame_n = 0
+        self._http = None
         self.pc = pc                       # pcpage.PcPage or None
         self.ha_pages = ([pc] if pc else []) + list(ha_pages or [])   # pcpage.HaPage, after music
         self.pc_read_at = 0.0
@@ -145,7 +151,79 @@ class Controller:
                 return pg
         return None
 
+    # ---------------------------------------------------------------- the bar screen's video
+    async def _agent(self, method: str, path: str, body: dict | None = None):
+        """JSON (or bytes for /frame) from the bar screen's agent; None when it does not answer."""
+        import aiohttp
+        if self._http is None:
+            self._http = aiohttp.ClientSession()
+        try:
+            async with self._http.request(method, self.cfg.agent_url.rstrip("/") + path, json=body,
+                                          timeout=aiohttp.ClientTimeout(total=3)) as r:
+                if r.status != 200:
+                    return None
+                return await r.read() if path == "/frame" else await r.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return None
+
+    async def read_video(self):
+        st = await self._agent("GET", "/status") if self.cfg.agent_url else None
+        v = (st or {}).get("video")
+        if not v or st.get("state") not in ("playing", "paused"):
+            self.video, self.frame, self.frame_n = None, None, 0
+            return
+        self.video = {**v, "paused": st["state"] == "paused", "volume": st.get("volume")}
+        n = int(st.get("frame") or 0)
+        if n and n != self.frame_n:
+            self.frame = await self._agent("GET", "/frame")
+            self.frame_n = n if self.frame else 0
+        elif not n:
+            self.frame = None
+
+    def vmode(self) -> bool:
+        """The music page follows the video while the jukebox plays one on this Pi."""
+        return bool(self.video) and self.page == "music"
+
+    async def _video_pause(self):
+        await self._agent("POST", "/pause", {"pause": not self.video.get("paused")})
+
+    async def _jukebox(self, action: str):
+        if not self.ha:
+            raise MaError("jukebox: needs Home Assistant (home_assistant.url)")
+        if not await self.ha.call("button", "press", {"entity_id": "button.jukebox_" + action}):
+            self.say("Jukebox did not answer")
+
+    async def _apply_video_volume(self, target: int):
+        await asyncio.sleep(0.2)
+        if target == self.vol_target:
+            await self._agent("POST", "/volume", {"volume": target})
+
+    def video_strip_state(self) -> dict:
+        v = self.video or {}
+        now = time.time()
+        title = v.get("title") or ""
+        artist = v.get("artist") or ""
+        if v.get("year"):
+            artist = "%s · %s" % (artist, v["year"]) if artist else str(v["year"])
+        vol = self.vol_target if self.vol_target is not None else v.get("volume")
+        s = {"speaker": "Jukebox" + (" · %s" % v["mix"] if v.get("mix") else ""), "title": title, "artist": artist,
+             "pos": v.get("position") or 0, "dur": v.get("duration") or 0, "volume": vol, "muted": False}
+        if self.vol_target is not None:
+            if now - self.vol_at < OVER_S:
+                s["over1"] = {"label": "Volume", "value": "%d%%" % self.vol_target, "frac": self.vol_target / 100}
+            elif v.get("volume") == self.vol_target or now - self.vol_at > 5:
+                self.vol_target = None
+        up = v.get("up_next") or []
+        nxt = str(up[0]) if up else ""
+        a, _, t = nxt.partition(" – ")
+        s["queue"] = {"label": "Up next" + ("  (%d)" % len(up) if len(up) > 1 else ""),
+                      "title": (t or a) if nxt else "—", "sub": a if t else ""}
+        s["lists"] = {"label": "Music video", "title": v.get("mix") or "Jukebox",
+                      "sub": "paused" if v.get("paused") else "playing"}
+        return s
+
     async def refresh(self):
+        await self.read_video()
         hp = self.hp()
         todo = [hp] if hp else []
         if self.pc and self.pc is not hp and time.time() - self.pc_read_at > 15:
@@ -205,6 +283,13 @@ class Controller:
         hp = self.hp()
         if hp:
             self._run(hp.press(i))
+        elif self.vmode():
+            act = {0: self._video_pause, 2: self._video_pause, 1: lambda: self._jukebox("previous"),
+                   3: lambda: self._jukebox("next")}.get(i)
+            if i == 4:
+                self.page, self.spk_page = "speakers", 0
+            elif act:
+                self._run(act())
         elif self.page == "speakers":
             self._speaker_key(i)
         else:
@@ -227,6 +312,16 @@ class Controller:
                 c = hp.dial_turn(i, steps)
                 if c:
                     self._run(c)
+            self.draw()
+            return
+        if self.vmode():
+            if i == 0:
+                base = self.vol_target if self.vol_target is not None else int(self.video.get("volume") or 100)
+                self.vol_target = max(0, min(100, base + steps * self.cfg.volume_step))
+                self.vol_at = now
+                self._run(self._apply_video_volume(self.vol_target))
+            else:
+                self.say("A music video is playing: keys and volume only")
             self.draw()
             return
         if i == 0:
@@ -262,6 +357,8 @@ class Controller:
             c = hp.dial_push(i, pressed)
             if c:
                 self._run(c)
+            return
+        if self.vmode():
             return
         if i == 3:                         # play on release, add if held
             if pressed:
@@ -536,6 +633,18 @@ class Controller:
                                        tint="indigo"))
             out.append(ui.key_icon(f, "back", "Back", tint="slate", off_tint=None))
             return out
+        if self.vmode():
+            v = self.video
+            return [
+                ui.key_cover(f, self.frame, not v.get("paused")),
+                ui.key_icon(f, "prev", tint="purple", off_tint=None),
+                ui.key_icon(f, "play" if v.get("paused") else "pause", tint="pink", off_tint=None),
+                ui.key_icon(f, "next", tint="purple", off_tint=None),
+                ui.key_text(f, "Jukebox", "video", tint="blue"),
+                ui.key_text(f, v.get("mix") or "Music videos", "mix", tint="violet"),
+                ui.key_blank(),
+                ui.key_blank(),
+            ]
         playing = self.q.get("state") == "playing"
         rep = self.q.get("repeat_mode") or "off"
         fav = self._is_fav(self._media())
@@ -566,14 +675,17 @@ class Controller:
             pages = self.pages()
             img = hp.strip("Page %d/%d · push dial 2: next page" % (pages.index(self.page) + 1, len(pages)))
         else:
-            img = ui.strip(self.fonts, dict(self.strip_state(), cover=self.cover))
+            st = self.strip_state()
+            if self.vmode() and "msg" not in st:
+                st = self.video_strip_state()
+            img = ui.strip(self.fonts, dict(st, cover=self.frame if self.vmode() else self.cover))
         sig = self._sig(img)
         if self.sent.get("strip") != sig:
             self.surface.set_strip(img)
             self.sent["strip"] = sig
         pc_playing = any(pg.playing() for pg in self.ha_pages)
         idle = time.time() - self.touched > self.cfg.dim_after_s and self.q.get("state") != "playing" \
-            and not pc_playing
+            and not pc_playing and not (self.video and not self.video.get("paused"))
         want = self.cfg.dim_brightness if idle else self.cfg.brightness
         if want != self.brightness:
             self.surface.set_brightness(want)
