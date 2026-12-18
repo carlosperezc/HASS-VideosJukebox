@@ -188,6 +188,7 @@ class Agent:
         elif ev == "mpv-stopped" and cur:
             await self.send("error", reason="mpv stopped")
             self.current = None
+            self._idle_at = time.monotonic()        # back to the clock/music layout, no video follows
 
     # ------------------------------------------------------------------ screen
 
