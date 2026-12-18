@@ -277,7 +277,7 @@ class PcPage(HaPage):
     # ---------------------------------------------------------------- drawing
     def strip(self, page_hint: str = "") -> Image.Image:
         f = self.fonts
-        img = ui.strip_bg()
+        img = ui.cover_bg(self.art if self.pc_online() else None)
         p = Painter(img, f)
         now = time.time()
         if self.msg and self.msg[1] > now:

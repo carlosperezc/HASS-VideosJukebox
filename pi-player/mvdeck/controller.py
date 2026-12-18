@@ -566,7 +566,7 @@ class Controller:
             pages = self.pages()
             img = hp.strip("Page %d/%d · push dial 2: next page" % (pages.index(self.page) + 1, len(pages)))
         else:
-            img = ui.strip(self.fonts, self.strip_state())
+            img = ui.strip(self.fonts, dict(self.strip_state(), cover=self.cover))
         sig = self._sig(img)
         if self.sent.get("strip") != sig:
             self.surface.set_strip(img)

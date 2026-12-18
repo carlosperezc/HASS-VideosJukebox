@@ -21,11 +21,26 @@ from test_deck import FakeMA, FakeSurface          # noqa: E402
 
 
 def fake_cover():
-    img = Image.new("RGB", (240, 240))
+    """A made-up album cover: a neon sunset over a city skyline."""
+    img = Image.new("RGB", (480, 480))
     d = ImageDraw.Draw(img)
-    for y in range(240):
-        d.line((0, y, 240, y), fill=(200 - y // 3, 60 + y // 3, 120 + y // 4))
-    d.ellipse((50, 50, 190, 190), outline=(255, 220, 160), width=10)
+    for y in range(480):
+        t = y / 479
+        d.line((0, y, 480, y), fill=(int(40 + 215 * t), int(20 + 90 * t * t), int(110 + 60 * (1 - t))))
+    d.ellipse((150, 170, 330, 350), fill=(255, 190, 80))
+    for k, y in enumerate(range(250, 350, 14)):
+        d.rectangle((140, y, 340, y + 5 + k), fill=(int(40 + 215 * y / 479), int(20 + 90 * (y / 479) ** 2), 140))
+    import random
+    rnd = random.Random(4)
+    x = 0
+    while x < 480:
+        w, h = rnd.randint(24, 60), rnd.randint(60, 200)
+        d.rectangle((x, 480 - h, x + w, 480), fill=(18, 12, 40))
+        for wy in range(480 - h + 8, 470, 14):
+            for wx in range(x + 5, x + w - 5, 10):
+                if rnd.random() < 0.35:
+                    d.rectangle((wx, wy, wx + 3, wy + 5), fill=(255, 220, 120))
+        x += w + 2
     b = io.BytesIO()
     img.save(b, "PNG")
     return b.getvalue()

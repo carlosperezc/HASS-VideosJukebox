@@ -8,7 +8,7 @@ import io
 import math
 from functools import lru_cache
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 from mvpi.panel import ACCENT, BG, CARD, DIM, GREY, RED, TEXT, TRACK, Fonts, Painter, fmt_time
 
@@ -288,6 +288,33 @@ def strip_bg() -> Image.Image:
     return _STRIP_BG.copy()
 
 
+def cover_bg(cover: bytes | None) -> Image.Image:
+    """The strip's background from the album cover: a band across the cover, softened and darkened so
+    white text reads over it (darker on the left, where the title is). Falls back to the gradient."""
+    if not cover:
+        return strip_bg()
+    try:
+        return _cover_bg(cover).copy()
+    except OSError:
+        return strip_bg()
+
+
+@lru_cache(maxsize=4)
+def _cover_bg(cover: bytes) -> Image.Image:
+    w, h = STRIP
+    art = Image.open(io.BytesIO(cover)).convert("RGB")
+    art = art.resize((w, max(h, round(art.height * w / art.width))))
+    y = int((art.height - h) * 0.45)                  # a little above the middle: faces, titles
+    band = art.crop((0, y, w, y + h)).filter(ImageFilter.GaussianBlur(3))
+    band = ImageEnhance.Color(band).enhance(1.35)
+    shade = Image.new("L", STRIP)                     # 0 = keep, 255 = black
+    sd = ImageDraw.Draw(shade)
+    for x in range(w):
+        sd.line((x, 0, x, h), fill=int(175 - 70 * x / (w - 1)))
+    band.paste((0, 0, 0), None, shade)
+    return band
+
+
 def sbar(p: Painter, x, y, w, h, frac, on=True):
     """A white slider on the strip."""
     p.bar(x, y, w, h, frac, color=(255, 255, 255) if on else FAINT, track=BAR_TRACK)
@@ -300,7 +327,7 @@ def strip(fonts: Fonts, s: dict) -> Image.Image:
          queue {"label","title","sub"}   zone 3
          lists {"label","title","sub"}   zone 4
          msg   a line that replaces the whole strip for a few seconds"""
-    img = strip_bg()
+    img = cover_bg(s.get("cover"))
     p = Painter(img, fonts)
     d = p.d
     if s.get("msg"):
@@ -312,7 +339,7 @@ def strip(fonts: Fonts, s: dict) -> Image.Image:
         ov = s.get("over%d" % z)
         if ov:
             x = (z - 1) * ZONE
-            d.rounded_rectangle((x + 4, 4, x + ZONE - 4, 96), 12, fill=BAR_TRACK)
+            d.rounded_rectangle((x + 4, 4, x + ZONE - 4, 96), 12, fill=(22, 12, 38))
             p.text((x + 14, 24), ov["label"], 16, SOFT, anchor="lm")
             p.text((x + ZONE - 14, 24), ov["value"], 22, TEXT, bold=True, anchor="rm")
             sbar(p, x + 14, 58, ZONE - 28, 14, ov.get("frac", 0))
