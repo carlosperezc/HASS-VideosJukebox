@@ -141,7 +141,7 @@ def test_transport_keys(env):
             await settle(c)
     run(go())
     cmds = [x[0] for x in ma.calls]
-    assert cmds == ["player_queues/play_pause", "player_queues/previous", "player_queues/play_pause",
+    assert cmds == ["music/favorites/add_item", "player_queues/previous", "player_queues/play_pause",
                     "player_queues/next", "player_queues/shuffle", "player_queues/repeat", "player_queues/repeat"]
     assert ma.calls[4][1] == {"queue_id": "salon", "shuffle_enabled": True}
     assert [a["repeat_mode"] for cmd, a in ma.calls if cmd.endswith("repeat")] == ["all", "one"]
@@ -152,11 +152,14 @@ def test_like_toggles(env):
 
     async def go():
         await c.refresh()
-        c.key(7, True)
+        c.key(0, True)                          # the cover likes
         await settle(c)
-        c.key(7, True)
+        c.key(0, True)
+        await settle(c)
+        c.key(7, True)                          # stop
         await settle(c)
     run(go())
+    assert ma.calls[2] == ("player_queues/stop", {"queue_id": "salon"})
     assert ma.calls[0] == ("music/favorites/add_item", {"item": "library://track/1"})
     assert ma.calls[1][0] == "music/favorites/remove_item" and ma.calls[1][1]["library_item_id"] == "1"
 
@@ -478,6 +481,7 @@ def test_music_page_follows_the_video_playing_on_the_bar_screen(tmp_path):
         c.key(2, True)                          # play/pause: the video, not Music Assistant
         c.key(3, True)                          # next: the jukebox
         c.key(1, True)
+        c.key(7, True)                          # stop: the jukebox
         c.dial_turn(0, -5)                      # volume: the video's
         await settle(c, 0.4)
         agent["state"], agent["video"] = "idle", None
@@ -486,5 +490,6 @@ def test_music_page_follows_the_video_playing_on_the_bar_screen(tmp_path):
     assert ("/pause", {"pause": True}) in posts and ("/volume", {"volume": 70}) in posts
     assert ("button", "press", {"entity_id": "button.jukebox_next"}) in ha.calls
     assert ("button", "press", {"entity_id": "button.jukebox_previous"}) in ha.calls
+    assert ("button", "press", {"entity_id": "button.jukebox_stop"}) in ha.calls
     assert not any(cmd.startswith("player_queues/") for cmd, _ in ma.calls)
     assert c.video is None and not c.vmode()              # back to Music Assistant

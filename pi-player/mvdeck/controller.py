@@ -284,8 +284,8 @@ class Controller:
         if hp:
             self._run(hp.press(i))
         elif self.vmode():
-            act = {0: self._video_pause, 2: self._video_pause, 1: lambda: self._jukebox("previous"),
-                   3: lambda: self._jukebox("next")}.get(i)
+            act = {2: self._video_pause, 1: lambda: self._jukebox("previous"),
+                   3: lambda: self._jukebox("next"), 7: lambda: self._jukebox("stop")}.get(i)
             if i == 4:
                 self.page, self.spk_page = "speakers", 0
             elif act:
@@ -293,8 +293,8 @@ class Controller:
         elif self.page == "speakers":
             self._speaker_key(i)
         else:
-            act = {0: self._play_pause, 1: self._prev, 2: self._play_pause, 3: self._next,
-                   5: self._shuffle, 6: self._repeat, 7: self._like}.get(i)
+            act = {0: self._like, 1: self._prev, 2: self._play_pause, 3: self._next,
+                   5: self._shuffle, 6: self._repeat, 7: self._stop}.get(i)
             if i == 4:
                 self.page, self.spk_page = "speakers", 0
             elif act:
@@ -418,6 +418,10 @@ class Controller:
     async def _play_pause(self):
         self._need()
         await self.ma("player_queues/play_pause", queue_id=self.qid)
+
+    async def _stop(self):
+        self._need()
+        await self.ma("player_queues/stop", queue_id=self.qid)
 
     async def _next(self):
         self._need()
@@ -643,13 +647,14 @@ class Controller:
                 ui.key_text(f, "Jukebox", "video", tint="blue"),
                 ui.key_text(f, v.get("mix") or "Music videos", "mix", tint="violet"),
                 ui.key_blank(),
-                ui.key_blank(),
+                ui.key_icon(f, "stop", "Stop", tint="red", off_tint=None),
             ]
         playing = self.q.get("state") == "playing"
         rep = self.q.get("repeat_mode") or "off"
         fav = self._is_fav(self._media())
         return [
-            ui.key_cover(f, self.cover, playing or not self.q.get("current_item")),
+            ui.key_cover(f, self.cover, playing or not self.q.get("current_item"),
+                         fav if self.q.get("current_item") else None),
             ui.key_icon(f, "prev", tint="purple", off_tint=None),
             ui.key_icon(f, "pause" if playing else "play", tint="pink", off_tint=None),
             ui.key_icon(f, "next", tint="purple", off_tint=None),
@@ -657,7 +662,7 @@ class Controller:
             ui.key_icon(f, "shuffle", "Shuffle", on=bool(self.q.get("shuffle_enabled")), tint="violet"),
             ui.key_icon(f, "repeat1" if rep == "one" else "repeat", {"off": "Repeat", "all": "All", "one": "One"}
                         .get(rep, "Repeat"), on=rep != "off", tint="teal"),
-            ui.key_icon(f, "heart_on" if fav else "heart", "Liked" if fav else "Like", on=fav, tint="pink"),
+            ui.key_icon(f, "stop", "Stop", tint="red", off_tint=None),
         ]
 
     @staticmethod

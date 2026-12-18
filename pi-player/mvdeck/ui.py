@@ -34,6 +34,9 @@ def icon(d: ImageDraw.ImageDraw, name: str, cx: float, cy: float, s: float, colo
         b = s * 0.24
         d.rectangle((cx - s * 0.32, cy - s * 0.4, cx - s * 0.32 + b, cy + s * 0.4), fill=color)
         d.rectangle((cx + s * 0.32 - b, cy - s * 0.4, cx + s * 0.32, cy + s * 0.4), fill=color)
+    elif name == "stop":
+        b = s * 0.32
+        d.rounded_rectangle((cx - b, cy - b, cx + b, cy + b), radius=max(2, s * 0.06), fill=color)
     elif name in ("next", "prev"):
         left = name == "prev"
         _tri(d, cx + (s * 0.17 if left else -s * 0.17), cy, s * 0.5, color, left)
@@ -237,7 +240,8 @@ def key_text(fonts: Fonts, title: str, sub: str = "", on: bool = False, dim: boo
     return img
 
 
-def key_cover(fonts: Fonts, cover: bytes | None, playing: bool) -> Image.Image:
+def key_cover(fonts: Fonts, cover: bytes | None, playing: bool, liked: bool | None = None) -> Image.Image:
+    """The cover; press it to like. liked: a heart badge in the corner (filled when liked); None: no badge."""
     img = Image.new("RGB", (KEY, KEY), BG)
     if cover:
         try:
@@ -256,6 +260,10 @@ def key_cover(fonts: Fonts, cover: bytes | None, playing: bool) -> Image.Image:
     if not playing:                          # paused: darken and show the pause mark
         img = Image.blend(img, Image.new("RGB", img.size, (0, 0, 0)), 0.45)
         icon(ImageDraw.Draw(img), "pause", KEY / 2, KEY / 2, 40, TEXT)
+    if liked is not None:
+        d = ImageDraw.Draw(img)
+        d.ellipse((KEY - 42, KEY - 42, KEY - 4, KEY - 4), fill=(20, 12, 30))
+        icon(d, "heart_on" if liked else "heart", KEY - 23, KEY - 21, 34, (255, 70, 140) if liked else TEXT)
     return img
 
 
