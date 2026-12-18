@@ -11,7 +11,7 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw
 
-from .panel import DIM, GREY, TEXT, TRACK, Painter, fmt_rate, level
+from .panel import ACCENT, AMBER, DIM, GREEN, GREY, RED, TEXT, TRACK, Painter, fmt_rate, level
 
 SS = 3   # supersampling
 
@@ -93,15 +93,15 @@ def _cloud(d, x, y, w, top=(250, 250, 252), bottom=(176, 184, 198)):
     grad = Image.new("RGB", d.im.size)
     gd = ImageDraw.Draw(grad)
     y0, y1 = int(y - h), int(y)
-    for yy in range(max(0, y0), min(d.im.size[1], y1 + 1)):
-        t = (yy - y0) / max(1, y1 - y0)
+    for yy in range(max(0, y0), d.im.size[1]):     # below the base too: the left puff hangs lower
+        t = min(1.0, (yy - y0) / max(1, y1 - y0))
         gd.line((0, yy, d.im.size[0], yy), fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bottom)))
     return grad, mask
 
 
-def _sun(d, cx, cy, r):
+def _sun(d, cx, cy, r, turn=0.0):
     for k in range(12):
-        a = math.radians(k * 30 + 15)
+        a = math.radians(k * 30 + 15 + turn)
         d.polygon([(cx + r * 1.18 * math.cos(a - 0.12), cy + r * 1.18 * math.sin(a - 0.12)),
                    (cx + r * 1.45 * math.cos(a), cy + r * 1.45 * math.sin(a)),
                    (cx + r * 1.18 * math.cos(a + 0.12), cy + r * 1.18 * math.sin(a + 0.12))], fill=(255, 196, 60))
@@ -120,9 +120,16 @@ def _moon(img, cx, cy, r):
     img.paste((246, 232, 170), (0, 0), m)
 
 
-@lru_cache(maxsize=16)
-def weather_icon(cond: str, size: int, night: bool = False) -> Image.Image:
+ANIM_FRAMES = 8
+
+
+@lru_cache(maxsize=96)
+def weather_icon(cond: str, size: int, night: bool = False, frame: int = -1) -> Image.Image:
+    """The icon for a HA weather condition; frame 0..ANIM_FRAMES-1 = one step of its animation
+    (rays turning, clouds drifting, rain and snow falling, lightning flashing), -1 = still."""
     S = size * SS
+    f = (frame % ANIM_FRAMES) / ANIM_FRAMES if frame >= 0 else 0.0
+    sway = math.sin(2 * math.pi * f) * S * 0.03 if frame >= 0 else 0.0
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     cond = cond or ""
@@ -132,22 +139,28 @@ def weather_icon(cond: str, size: int, night: bool = False) -> Image.Image:
         if night or cond == "clear-night":
             _moon(img, S * (0.5 if clear else 0.38), S * (0.5 if clear else 0.36), S * (0.34 if clear else 0.26))
         else:
-            _sun(d, S * (0.5 if clear else 0.4), S * (0.5 if clear else 0.38), S * (0.28 if clear else 0.22))
+            _sun(d, S * (0.5 if clear else 0.4), S * (0.5 if clear else 0.38), S * (0.28 if clear else 0.22),
+                 turn=f * 30)
     if not clear:
         dark = cond in ("rainy", "pouring", "lightning", "lightning-rainy", "hail", "snowy-rainy")
         top, bot = ((180, 186, 200), (96, 104, 124)) if dark else ((252, 252, 254), (180, 188, 204))
-        grad, mask = _cloud(d, S * 0.08, S * (0.72 if cond not in ("cloudy", "fog") else 0.7), S * 0.84, top, bot)
+        grad, mask = _cloud(d, S * 0.08 + sway, S * (0.72 if cond not in ("cloudy", "fog") else 0.7), S * 0.84, top, bot)
         img.paste(grad, (0, 0), mask)
         if cond in ("rainy", "pouring", "lightning-rainy", "snowy-rainy"):
             n = 5 if cond == "pouring" else 3
             for k in range(n):
                 x = S * (0.28 + k * 0.48 / max(1, n - 1))
-                d.line([(x, S * 0.78), (x - S * 0.05, S * 0.94)], fill=(90, 170, 255), width=int(S * 0.035))
+                fall = ((f + k * 0.37) % 1.0) * 0.1 if frame >= 0 else 0.0
+                y0 = S * (0.76 + fall)
+                d.line([(x - fall * S * 0.3, y0), (x - S * 0.05 - fall * S * 0.3, y0 + S * 0.14)],
+                       fill=(90, 170, 255), width=int(S * 0.035))
         if cond in ("snowy", "snowy-rainy", "hail"):
             for k in range(3):
                 x = S * (0.32 + k * 0.2) + (S * 0.08 if cond == "snowy-rainy" else 0)
-                d.ellipse((x - S * 0.035, S * 0.82, x + S * 0.035, S * 0.89), fill=(240, 248, 255))
-        if cond in ("lightning", "lightning-rainy"):
+                fall = ((f + k * 0.33) % 1.0) * 0.08 if frame >= 0 else 0.0
+                x += math.sin(2 * math.pi * (f + k / 3)) * S * 0.015 if frame >= 0 else 0
+                d.ellipse((x - S * 0.035, S * (0.81 + fall), x + S * 0.035, S * (0.88 + fall)), fill=(240, 248, 255))
+        if cond in ("lightning", "lightning-rainy") and (frame < 0 or frame % ANIM_FRAMES in (0, 1, 4)):
             d.polygon([(S * 0.52, S * 0.6), (S * 0.4, S * 0.82), (S * 0.5, S * 0.82), (S * 0.44, S * 0.98),
                        (S * 0.64, S * 0.74), (S * 0.53, S * 0.74), (S * 0.6, S * 0.6)], fill=(255, 220, 60))
         if cond == "fog":
@@ -157,7 +170,8 @@ def weather_icon(cond: str, size: int, night: bool = False) -> Image.Image:
                        width=int(S * 0.03))
     if cond in ("windy", "windy-variant"):
         for k, (y, l) in enumerate(((0.36, 0.6), (0.5, 0.75), (0.64, 0.5))):
-            d.line([(S * 0.14, S * y), (S * (0.14 + l), S * y)], fill=(200, 230, 255), width=int(S * 0.035))
+            dx = math.sin(2 * math.pi * (f + k * 0.3)) * S * 0.05 if frame >= 0 else 0
+            d.line([(S * 0.14 + dx, S * y), (S * (0.14 + l) + dx, S * y)], fill=(200, 230, 255), width=int(S * 0.035))
     return img.resize((size, size), Image.LANCZOS)
 
 
@@ -213,13 +227,14 @@ COND_NAMES = {"partlycloudy": "Partly cloudy", "clear-night": "Clear", "lightnin
               "snowy-rainy": "Sleet", "windy-variant": "Windy", "exceptional": "Exceptional"}
 
 
-def weather_block(p: Painter, wx: dict | None, now: datetime, x, y, w, h) -> None:
+def weather_block(p: Painter, wx: dict | None, now: datetime, x, y, w, h, icon=True) -> None:
     if not wx:
         p.text((x + w / 2, y + h / 2), "No weather", 26, DIM, anchor="mm")
         return
     night = bool(wx.get("night"))
-    icon = weather_icon(wx.get("cond", ""), 150, night)
-    p.img.paste(icon, (x, y + 4), icon)
+    if icon:
+        pic = weather_icon(wx.get("cond", ""), 150, night)
+        p.img.paste(pic, (x, y + 4), pic)
     unit = wx.get("unit", "°C").replace(" ", "")
     p.text((x + w, y + 2), _n(wx.get("temp")) + unit, 76, LIME, bold=True, anchor="ra")
     hi, lo = wx.get("hi"), wx.get("lo")
@@ -436,3 +451,288 @@ def pc_page(p: Painter, data, name: str, w: int, h: int) -> None:
         p.text((x, dy + 28), "Free %s  ·  Total %s" % (_gb(dk.get("free")), _gb(dk.get("total"))), 18, GREY,
                width=dw)
         p.bar(x, dy + 54, dw, 8, (dk.get("used") or 0) / 100, col, track=TRACK)
+
+
+# ---------------------------------------------------------------- home lab (lcd_notifier's summary)
+
+LAB = {"ok": (GREEN, (16, 26, 20)), "warn": (AMBER, (60, 44, 18)), "down": (RED, (66, 24, 34)),
+       "unknown": (DIM, (22, 28, 36))}
+SEP = (28, 34, 42)
+
+
+def ring(p: Painter, cx, cy, r, frac, colour, width=22) -> None:
+    """A 270-degree gauge, open at the bottom."""
+    box = (cx - r, cy - r, cx + r, cy + r)
+    p.d.arc(box, 135, 405, fill=TRACK, width=width)
+    if frac and frac > 0:
+        p.d.arc(box, 135, 135 + 270 * min(1.0, frac), fill=colour, width=width)
+
+
+def homelab_page(p: Painter, lab: dict, now: datetime, w: int, h: int) -> None:
+    """Status ring | the systems tiles (2 x 5) | the backups lines: display3's systems + backups pages."""
+    systems = lab.get("systems") or []
+    bad = [s for s in systems if s.get("level") not in ("ok", "unknown")]
+    worst = "down" if any(s.get("level") == "down" for s in bad) else "warn" if bad else "ok"
+    accent = LAB[worst][0]
+    ok = sum(1 for s in systems if s.get("level") == "ok")
+    ring(p, 200, 200, 140, ok / len(systems) if systems else 0, accent)
+    p.text((200, 185), f"{ok}/{len(systems)}", 64, TEXT, bold=True, anchor="mm")
+    p.text((200, 240), "systems OK", 24, GREY, anchor="mm")
+    probs = lab.get("problems") or []
+    if probs:
+        p.text((200, 380), f"{len(probs)} problem" + ("s" if len(probs) > 1 else ""), 28, accent, bold=True,
+               anchor="mm")
+        p.text((200, 418), probs[0], 20, GREY, anchor="mm", width=360)
+    else:
+        p.text((200, 395), "All systems OK", 28, accent, bold=True, anchor="mm")
+    p.d.line((400, 30, 400, h - 30), fill=SEP, width=1)
+    p.text((440, 30), "HOME LAB", 20, GREY, bold=True)
+    tw, th = 196, 150
+    for i, s in enumerate(systems[:10]):
+        x, y = 440 + (i % 5) * (tw + 14), 70 + (i // 5) * (th + 16)
+        lv = s.get("level") if s.get("level") in LAB else "unknown"
+        c, tint = LAB[lv]
+        p.d.rounded_rectangle((x, y, x + tw, y + th), 16, fill=tint)
+        p.d.rounded_rectangle((x, y, x + 8, y + th), 4, fill=c)
+        p.text((x + 26, y + 40), s.get("name", ""), 30, TEXT, bold=True, width=tw - 40)
+        p.text((x + 26, y + 100), s.get("text", ""), 26, c, bold=lv != "ok", width=tw - 40)
+    p.d.line((1500, 30, 1500, h - 30), fill=SEP, width=1)
+    p.text((1540, 30), "BACKUPS", 20, GREY, bold=True)
+    if lab.get("time"):
+        p.text((w - 30, 30), "at " + datetime.fromtimestamp(lab["time"]).strftime("%H:%M"), 18, DIM, anchor="ra")
+    for i, b in enumerate((lab.get("backups") or [])[:6]):
+        y = 74 + i * 60
+        c = LAB.get(b.get("level"), LAB["unknown"])[0]
+        p.d.ellipse((1540, y + 9, 1554, y + 23), fill=c)
+        p.text((1572, y), b.get("text", ""), 26, TEXT if b.get("level") != "unknown" else GREY,
+               bold=b.get("level") != "unknown", width=w - 1572 - 30)
+
+
+# ---------------------------------------------------------------- NAS and backups (lcd_notifier's summary)
+
+POOL_COLOURS = [ACCENT, (186, 104, 200), (255, 167, 38), (77, 208, 225), (240, 98, 146), (156, 204, 101)]
+
+
+def gb_text(gb) -> str:
+    if gb is None:
+        return "--"
+    return f"{gb / 1000:.1f} TB" if gb >= 1000 else f"{gb:.0f} GB"
+
+
+def temp_colour(t) -> tuple:
+    return DIM if t is None else GREEN if t < 40 else AMBER if t < 50 else RED
+
+
+def used_colour(pct, warn=80, alarm=90) -> tuple:
+    return DIM if pct is None else RED if pct >= alarm else AMBER if pct >= warn else GREEN
+
+
+def _pool_row(p: Painter, pl: dict, x, y, w, big=True) -> int:
+    """Name, % used bar, free / total. Returns the row height."""
+    fs = 26 if big else 22
+    if not pl.get("ok", True):
+        p.text((x, y), pl.get("name", ""), fs, RED, bold=True)
+        p.text((x + w, y), pl.get("status", "") or "problem", fs - 2, RED, anchor="ra")
+        return 70 if big else 54
+    pct = pl.get("pct")
+    c = used_colour(pct)
+    p.text((x, y), pl.get("name", ""), fs, TEXT, bold=True, width=w // 2)
+    p.text((x + w, y), ("--" if pct is None else f"{pct}%") + f"  ·  {gb_text(pl.get('free'))} free", fs - 4, GREY,
+           anchor="ra")
+    p.bar(x, y + (38 if big else 32), w, 12 if big else 10, (pct or 0) / 100, c)
+    return 76 if big else 58
+
+
+def _share_rows(p: Painter, shares: list, pools: list, x, y, w, n, pitch=46, fs=22) -> None:
+    names = sorted({s.get("pool", "") for s in shares})
+    for i, sh in enumerate(shares[:n]):
+        ry = y + i * pitch
+        c = POOL_COLOURS[names.index(sh.get("pool", "")) % len(POOL_COLOURS)]
+        p.text((x, ry), sh.get("name", ""), fs, TEXT, width=w * 0.42)
+        bx, bw = x + int(w * 0.44), int(w * 0.32)
+        p.bar(bx, ry + fs // 2 - 3, bw, 8, (sh.get("pct") or 0) / 100, c)
+        p.text((x + w, ry), gb_text(sh.get("used")), fs, c, anchor="ra")
+
+
+def _jobs_line(lab: dict) -> tuple[str, str, tuple]:
+    """'15/15 jobs OK', 'last 13 Dec 21:03', colour."""
+    jobs = lab.get("jobs") or []
+    bad = [j for j in jobs if j.get("failed")]
+    last = max((j["last"] for j in jobs if j.get("last")), default=None)
+    when = datetime.fromtimestamp(last).strftime("%d %b %H:%M") if last else "--"
+    head = f"{len(bad)} job{'s' if len(bad) > 1 else ''} failed" if bad else f"{len(jobs)}/{len(jobs)} jobs OK"
+    return head, f"last run {when}", RED if bad else GREEN
+
+
+def _count(n) -> str:
+    if n is None:
+        return "--"
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.1f}k" if n >= 1e3 else f"{n:.0f}"
+
+
+def nas_page(p: Painter, lab: dict, w: int, h: int) -> None:
+    """Pools | shares (2 columns) | disk temperatures."""
+    pools, shares, disks = lab.get("pools") or [], lab.get("shares") or [], lab.get("disks") or []
+    p.text((40, 30), "NAS POOLS", 20, GREY, bold=True)
+    y = 80
+    for pl in pools[:6]:                           # 5 or 6 pools: the compact rows
+        y += _pool_row(p, pl, 40, y, 470, big=len(pools) <= 4)
+    p.d.line((550, 30, 550, h - 30), fill=SEP, width=1)
+    p.text((590, 30), "SHARES  used", 20, GREY, bold=True)
+    per = 8
+    for c in range(2):
+        _share_rows(p, shares[c * per:(c + 1) * per], pools, 590 + c * 470, 76, 430, per)
+    p.d.line((1540, 30, 1540, h - 30), fill=SEP, width=1)
+    p.text((1580, 30), "DISKS", 20, GREY, bold=True)
+    if disks:
+        hot = max(d["temp"] for d in disks)
+        p.text((w - 30, 30), f"max {hot}°C", 20, temp_colour(hot), bold=True, anchor="ra")
+    rows = 8
+    for i, d in enumerate(disks[:rows * 2]):
+        x, y = 1580 + (i // rows) * 160, 76 + (i % rows) * 46
+        p.text((x, y), d.get("name", ""), 22, GREY)
+        p.text((x + 140, y), f"{d.get('temp')}°", 22, temp_colour(d.get("temp")), bold=True, anchor="ra")
+
+
+def backups_page(p: Painter, lab: dict, w: int, h: int) -> None:
+    """Jobs ring | the jobs (3 columns) | backup disks."""
+    jobs, disks = lab.get("jobs") or [], lab.get("bkdisks") or []
+    head, when, c = _jobs_line(lab)
+    ok = sum(1 for j in jobs if not j.get("failed"))
+    ring(p, 200, 200, 140, ok / len(jobs) if jobs else 0, c)
+    p.text((200, 185), f"{ok}/{len(jobs)}", 64, TEXT, bold=True, anchor="mm")
+    p.text((200, 240), "jobs OK", 24, GREY, anchor="mm")
+    p.text((200, 380), when.replace("last run ", "Last run "), 24, TEXT, bold=True, anchor="mm")
+    tot = sum(j.get("gb") or 0 for j in jobs)
+    files = sum(j.get("files") or 0 for j in jobs)
+    p.text((200, 418), f"{_count(files)} files  ·  {tot:.1f} GB copied", 20, GREY, anchor="mm")
+    p.d.line((400, 30, 400, h - 30), fill=SEP, width=1)
+    p.text((440, 30), "BACKUP JOBS  files · copied", 20, GREY, bold=True)
+    per = 7
+    for i, j in enumerate(jobs[:per * 3]):
+        x, y = 440 + (i // per) * 360, 76 + (i % per) * 52
+        jc = RED if j.get("failed") else GREEN
+        p.d.ellipse((x, y + 8, x + 14, y + 22), fill=jc)
+        p.text((x + 26, y), j.get("name", ""), 24, RED if j.get("failed") else TEXT, bold=True, width=150)
+        p.text((x + 250, y + 2), _count(j.get("files")), 20, GREY, anchor="ra")
+        p.text((x + 330, y + 2), f"{j.get('gb') or 0:.1f} G", 20, TEXT, anchor="ra")
+    p.d.line((1500, 30, 1500, h - 30), fill=SEP, width=1)
+    p.text((1540, 30), "BACKUP DISKS  used · free", 20, GREY, bold=True)
+    for i, d in enumerate(disks[:7]):
+        y = 74 + i * 52
+        u = d.get("used")
+        p.text((1540, y), d.get("name", ""), 22, TEXT, bold=True, width=150)
+        p.text((w - 30, y), ("--" if u is None else f"{u}%") + f" · {gb_text(d.get('free'))}", 20, GREY, anchor="ra")
+        p.bar(1540, y + 32, w - 1570, 8, (u or 0) / 100, used_colour(u, 85, 95))
+
+
+def _tile_weather_text(p: Painter, wx: dict, w: int, h: int, size: int) -> None:
+    """The music column's weather card text, the icon (size) being on the left."""
+    cond = wx.get("cond", "")
+    tx = 18 + size + 20
+    tw = w - 20 - tx
+    unit = wx.get("unit", "°C").replace(" ", "")
+    p.text((tx, 20), wx.get("place", ""), 22, ACCENT, bold=True, width=tw)
+    p.text((tx, 50), _n(wx.get("temp"), "%.1f") + unit, 60, LIME, bold=True, width=tw)
+    p.text((tx, 126), COND_NAMES.get(cond, str(cond).replace("-", " ").capitalize()), 24, TEXT, width=tw)
+    hi, lo = wx.get("hi"), wx.get("lo")
+    if hi is not None:
+        p.text((tx, 162), f"Hi {_n(hi)}°  Lo {_n(lo)}°", 22, TEXT, width=tw)
+    bits = []
+    if wx.get("humidity") is not None:
+        bits.append(f"{_n(wx['humidity'])}%")
+    if wx.get("wind") is not None:
+        bits.append(f"{_n(wx['wind'])} {wx.get('wind_unit', 'km/h')}")
+    p.text((tx, 196), "  ·  ".join(bits), 22, TEXT, width=tw)
+
+
+def weather_scene(p: Painter, wx: dict, now: datetime, x, y, w, h, kind: str, outside, animate=True) -> None:
+    """The weather on display3's photo for that weather, animated by the agent (see scenes.py):
+    kind "idle" = the idle page's weather column, "tile" = the music column's weather card."""
+    from . import scenes
+    fg = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    pf = Painter(fg, p.f)
+    if kind == "idle":
+        weather_block(pf, wx, now, 20, 4, w - 40, h - 8, icon=False)
+        icon = (20, 8, 150)
+    else:
+        size = min(150, h - 60)
+        _tile_weather_text(pf, wx, w, h, size)
+        icon = (18, (h - size) // 2, size)
+    spec = scenes.Spec(wx.get("cond", ""), bool(wx.get("night")), x, y, w, h, fg, icon, 18, outside)
+    p.img.paste(scenes.frames(spec, only=0)[0], (x, y))
+    if animate:
+        p.img.info["scene"] = spec
+
+
+def tile_nas(p: Painter, lab: dict, x, y, w, h) -> None:
+    pools, disks = lab.get("pools") or [], lab.get("disks") or []
+    p.text((x, y), "NAS POOLS", 20, GREY, bold=True)
+    ry = y + 36
+    for pl in pools[:3]:
+        ry += _pool_row(p, pl, x, ry, w, big=False)
+    if disks and ry + 30 <= y + h:
+        t = [d["temp"] for d in disks]
+        hot = max(t)
+        p.text((x, ry + 4), f"{len(disks)} disks", 22, GREY)
+        p.text((x + w, ry + 4), f"avg {sum(t) / len(t):.0f}°C  ·  max {hot}°C", 22, temp_colour(hot), anchor="ra")
+
+
+def tile_shares(p: Painter, lab: dict, x, y, w, h) -> None:
+    shares = sorted(lab.get("shares") or [], key=lambda s: -(s.get("used") or 0))
+    p.text((x, y), "NAS SHARES  largest", 20, GREY, bold=True)
+    _share_rows(p, shares, lab.get("pools") or [], x, y + 38, w, max(1, (h - 38) // 38), pitch=38, fs=21)
+
+
+def tile_backups(p: Painter, lab: dict, x, y, w, h) -> None:
+    head, when, c = _jobs_line(lab)
+    p.text((x, y), "BACKUPS", 20, GREY, bold=True)
+    if lab.get("jobs"):
+        p.d.ellipse((x, y + 40, x + 14, y + 54), fill=c)
+        p.text((x + 24, y + 32), head, 24, c, bold=True)
+        p.text((x + w, y + 36), when, 20, GREY, anchor="ra")
+    disks = sorted(lab.get("bkdisks") or [], key=lambda d: -(d.get("used") or 0))
+    n = max(0, (y + h - (y + 76)) // 30)
+    for i, d in enumerate(disks[:n]):
+        ry = y + 76 + i * 30
+        u = d.get("used")
+        p.text((x, ry), d.get("name", ""), 20, TEXT, width=110)
+        p.bar(x + 118, ry + 8, w - 118 - 150, 8, (u or 0) / 100, used_colour(u, 85, 95))
+        p.text((x + w, ry), ("--" if u is None else f"{u}%") + f" · {gb_text(d.get('free'))}", 20, GREY, anchor="ra")
+
+
+# ---------------------------------------------------------------- 3D printer
+
+def _hm(sec) -> str:
+    if sec is None:
+        return "--"
+    m = int(sec) // 60
+    return f"{m // 60} h {m % 60:02d}" if m >= 60 else f"{m} min"
+
+
+def print_block(p: Painter, pr: dict, now: datetime, x, y, w, h) -> None:
+    """The printer while it prints: progress ring, file, time left / elapsed / end, layer and temperatures."""
+    paused = pr.get("status") == "paused"
+    c = AMBER if paused else ACCENT
+    p.text((x + 10, y + 10), "3D PRINT" + (" · PAUSED" if paused else ""), 20, c, bold=True)
+    pct = pr.get("progress")
+    ring(p, x + 210, y + 220, 150, (pct or 0) / 100, c, 26)
+    p.text((x + 210, y + 205), "--" if pct is None else f"{pct:.0f}%", 72, TEXT, bold=True, anchor="mm")
+    p.text((x + 210, y + 270), "done", 24, GREY, anchor="mm")
+    tx, tw = x + 450, w - 460
+    p.text((tx, y + 100), pr.get("file") or "printing", 34, TEXT, bold=True, width=tw)
+    left = pr.get("remaining")
+    end = datetime.fromtimestamp(now.timestamp() + left).strftime("%H:%M") if left is not None else "--"
+    for i, (lab, val, col) in enumerate((("Time left", _hm(left), c), ("Elapsed", _hm(pr.get("elapsed")), TEXT),
+                                         ("Finishes", end, TEXT))):
+        cx = tx + i * (tw // 3)
+        p.text((cx, y + 180), lab, 22, GREY)
+        p.text((cx, y + 216), val, 44, col, bold=True, width=tw // 3 - 10)
+    p.bar(tx, y + 320, tw - 20, 14, (pct or 0) / 100, c)
+    bits = []
+    if pr.get("layer"):
+        bits.append(f"Layer {pr['layer']}")
+    for k, lab in (("nozzle", "nozzle"), ("bed", "bed")):
+        if pr.get(k) is not None:
+            bits.append(f"{lab} {pr[k]:.0f} °C")
+    p.text((tx, y + 352), "  ·  ".join(bits), 22, DIM, width=tw)

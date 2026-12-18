@@ -13,7 +13,8 @@ def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     cfg = Config.load(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("MVPI_CONFIG", "/etc/mvpi/config.yaml"))
-    agent = Agent(cfg, os.environ.get("HA_TOKEN", ""))
+    agent = Agent(cfg, os.environ.get("HA_TOKEN", ""),
+                  mqtt_login=(os.environ.get("MQTT_USER", ""), os.environ.get("MQTT_PASS", "")))
 
     async def run() -> None:
         task = asyncio.create_task(agent.run())

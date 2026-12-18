@@ -25,12 +25,15 @@ from aiohttp import web
 from PIL import Image, ImageDraw, ImageFilter
 
 from mvpi import ha as hamod
+from mvpi.lcdbus import LcdBus
 from mvpi.mpv import Mpv, MpvError
-from mvpi.panel import Fonts, PanelData, bgra, render
+from mvpi.panel import WEATHER_ICONS, Fonts, PanelData, bgra, render
 
 log = logging.getLogger("mvpi")
 
-PANEL, CAPTION = 0, 1          # mpv overlay ids
+PANEL, CAPTION, ICON = 0, 1, 2   # mpv overlay ids (higher ids are drawn on top)
+SCENE = 3                        # overlay id of the animated weather scene (scenes.py)
+ANIM_FPS = 6                     # the weather icon of a notification
 
 
 def margin_side(rotate: int) -> str:
@@ -77,11 +80,25 @@ class Config:
     music_player: str = ""          # media_player.<this Pi's Music Assistant player>
     weather: str = ""               # weather.<entity>, optional
     pc_name: str = "HACKINTOSH"
+    tile_s: int = 15                # music layout: each tile under the clock (notes, weather, NAS, backups) this long
     idle_page_s: int = 20           # with nothing playing, alternate the clock/weather page and the PC page (0: no PC page)
     pc_prefix: str = "sensor.hackintosh_"
     pc_disks: list[str] = field(default_factory=lambda: ["c", "d", "f", "i", "j"])
     font: str = ""
     font_bold: str = ""
+    # lcd_notifier alerts (mvpi/lcdbus.py): this screen joins the LCD displays on MQTT. Empty host: off.
+    # MQTT_USER / MQTT_PASS come from mvpi.env.
+    mqtt_host: str = ""
+    mqtt_port: int = 1883
+    mqtt_id: str = "bar"                 # lcd_notifier's device name (alerts.devices: [..., bar])
+    mqtt_name: str = "bar"
+    mqtt_announce: str = "lcd/devices"
+    mqtt_topic: str = ""                 # default lcd/<id>
+    mqtt_group: str = "lcd/global"       # the displays' group topic: its alerts show here too
+    mqtt_summary: str = "lcd/summary"    # lcd_notifier's summary.topic: the "Home lab" idle page ("": none)
+    # 3D printer (ankerctl sensors in HA): while it prints, its progress replaces weather + network
+    printer_prefix: str = "sensor.ankermake_m5_"   # "": none
+    printer_printing: list[str] = field(default_factory=lambda: ["printing", "paused"])
 
     @classmethod
     def load(cls, path: str | None) -> "Config":
@@ -89,7 +106,7 @@ class Config:
         if path and Path(path).is_file():
             raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
         flat = dict(raw)
-        for section, prefix in (("screen", ""), ("home_assistant", "ha_"), ("pc", "pc_")):
+        for section, prefix in (("screen", ""), ("home_assistant", "ha_"), ("pc", "pc_"), ("mqtt", "mqtt_"), ("printer", "printer_")):
             for k, v in (raw.get(section) or {}).items():
                 key = {"music_player": "music_player", "weather": "weather"}.get(k, prefix + k)
                 flat[key] = v
@@ -97,9 +114,11 @@ class Config:
 
 
 class Agent:
-    def __init__(self, cfg: Config, token: str = "", mpv: Mpv | None = None):
+    def __init__(self, cfg: Config, token: str = "", mpv: Mpv | None = None, mqtt_login: tuple[str, str] = ("", "")):
         self.cfg = cfg
         self.token = token
+        self.mqtt_login = mqtt_login
+        self.bus: LcdBus | None = None
         self.mpv = mpv or Mpv(cfg.mpv_args, cfg.mpv_socket, self.on_mpv, cfg.mpv_max_mb)
         self.mpv.on_event = self.on_mpv
         self.fonts = Fonts(cfg.font, cfg.font_bold)
@@ -116,14 +135,24 @@ class Agent:
         self.clients: set[web.WebSocketResponse] = set()
         self.current: dict | None = None     # {"id", "meta", "entry"} of the stream on screen
         self.paused = False
-        self.toast: tuple[str, str] | None = None
+        self.toast: tuple[str, str, str, str] | None = None   # title, text, level, icon
+        self.notes: collections.deque = collections.deque(maxlen=12)   # recent notifications, newest last
         self.toast_until = 0.0
         self.pc: dict | None = None
+        self.homelab: dict | None = None     # lcd_notifier's summary (+ "_at": when it came)
+        self.printer: dict | None = None     # ha.printer_from_states while printing
         self.music: dict | None = None
         self.weather = ""
         self.mode = "idle"
         self._idle_at: float | None = None   # go back to the idle panel at this time
-        self._buf = 0
+        self._bufs: dict[int, int] = {}
+        self._anim: tuple | None = None        # cond, night, x, y, size, bg of the animated icon on screen
+        self._anim_shown = False
+        self._anim_keep = False                # the icon belongs to a tile, not a notification: keep animating
+        self._scene = None                     # scenes.Spec of the weather scene on screen
+        self._scene_frames: dict = {}            # key -> [(raw bgra, x, y, w, h), ...] ready for mpv (idle + music)
+        self._scene_shown = False
+        self.panel_img: tuple[Image.Image, int] | None = None   # the last panel drawn, and its x (GET /panel)
         self._shown: tuple | None = None
         self._caption_task: asyncio.Task | None = None
         self.session: aiohttp.ClientSession | None = None
@@ -189,8 +218,13 @@ class Agent:
         pos = await self.mpv.get("time-pos", 0.0)
         return float(pos or 0.0)
 
-    def notify(self, title: str, message: str, ms: int) -> None:
-        self.toast = (title, message)
+    def notify(self, title: str, message: str, ms: int, level: str = "info", icon: str = "") -> None:
+        self.toast = (title, message, level, icon)
+        note = {"title": title, "text": message, "level": level, "icon": icon, "at": time.time()}
+        if icon in WEATHER_ICONS:                    # the weather comes every few minutes: keep only the latest
+            for n in [n for n in self.notes if n["icon"] in WEATHER_ICONS]:
+                self.notes.remove(n)
+        self.notes.append(note)
         self.toast_until = time.monotonic() + max(1.0, ms / 1000)
 
     # ------------------------------------------------------------------ mpv events
@@ -257,13 +291,37 @@ class Agent:
         toast = self.toast if time.monotonic() < self.toast_until else None
         return PanelData(now=datetime.now(), pc=self.pc, video=video, music=self.music, toast=toast,
                          weather=self.weather, wx=self.wx, net=list(self.net),
-                         cpu_hist=list(self.cpu_hist), page=self.idle_page())
+                         cpu_hist=list(self.cpu_hist), page=self.idle_page(), homelab=self.fresh_homelab(), tile=self.music_tile(),
+                         printer=self.printer,
+                         notes=[n for n in self.notes if time.time() - n["at"] < 3600][::-1])
+
+    def fresh_homelab(self) -> dict | None:
+        """lcd_notifier's summary, unless it stopped coming (it is re-sent at least every 5 min)."""
+        if self.homelab and time.monotonic() - self.homelab["_at"] < 900:
+            return self.homelab
+        return None
+
+    def set_homelab(self, body: dict) -> None:
+        self.homelab = {**body, "_at": time.monotonic()}
 
     def idle_page(self) -> int:
-        """0: clock, weather, calendar. 1: the PC page, every other idle_page_s seconds while the PC is on."""
-        if not self.pc or self.cfg.idle_page_s <= 0:
+        """Idle layouts in turn, idle_page_s seconds each: 0 clock / weather (or the 3D print) / network / PC,
+        1 the PC page while the PC is on, 2 the home lab (lcd_notifier's summary) while it comes."""
+        lab = self.fresh_homelab() or {}
+        pages = [0] + ([1] if self.pc else []) + ([2] if lab else []) + ([3] if lab.get("pools") else []) + (
+            [4] if lab.get("jobs") or lab.get("bkdisks") else [])
+        if self.cfg.idle_page_s <= 0:
             return 0
-        return int(time.monotonic() // self.cfg.idle_page_s) % 2
+        return pages[int(time.monotonic() // self.cfg.idle_page_s) % len(pages)]
+
+    def music_tile(self) -> str:
+        """What the music layout shows under the clock, in turn, tile_s seconds each."""
+        lab = self.fresh_homelab() or {}
+        tiles = ["notes"] + (["weather"] if self.wx else []) + (["nas"] if lab.get("pools") else []) + (
+            ["shares"] if lab.get("shares") else []) + (["backups"] if lab.get("jobs") or lab.get("bkdisks") else [])
+        if self.cfg.tile_s <= 0:
+            return "notes"
+        return tiles[int(time.monotonic() // self.cfg.tile_s) % len(tiles)]
 
     async def draw_panel(self) -> None:
         if not self.mpv.ready.is_set():
@@ -274,19 +332,108 @@ class Agent:
             k: v for k, v in data.video.items() if k != "position"}),
             int((data.video or {}).get("position") or 0), repr(data.music and {
                 k: (int(v) if k == "position" and v else v) for k, v in data.music.items() if k != "cover"}),
-            data.toast, data.weather, repr(data.wx), self.mode == "idle" and (tuple(data.net[-2:]), data.page))
+            data.toast, data.weather, repr(data.wx), self.mode == "idle" and (tuple(data.net[-2:]), data.page),
+            repr(data.printer), self.mode == "music" and data.tile, repr([(n["title"], n["at"]) for n in data.notes]), repr(data.homelab and {k: v for k, v in data.homelab.items() if k not in ("_at", "time")}))
         if key == self._shown:
             return
         img = await asyncio.to_thread(render, self.mode, data, self.fonts, (w, h), self.cfg.pc_name)
         await self.show_overlay(PANEL, img, x, 0)
         self._shown = key
+        self.panel_img = (img, x)
+        a = img.info.get("anim")
+        self._anim = (a[0], a[1], a[2] + x, a[3], a[4], a[5]) if a else None
+        self._anim_keep = bool(a and img.info.get("anim_keep"))
+        if not a and self._anim_shown:
+            await self.hide_icon()
+        sc = img.info.get("scene")
+        if sc is not None:
+            sc.x += x
+            sc.key = sc.key + (x,)
+        self._scene = sc
+        if sc is None and self._scene_shown:
+            self._scene_shown = False
+            with contextlib.suppress(MpvError):
+                await self.mpv.command("overlay-remove", SCENE)
+
+    async def hide_icon(self) -> None:
+        self._anim_shown = False
+        with contextlib.suppress(MpvError):
+            await self.mpv.command("overlay-remove", ICON)
+
+    async def anim_loop(self) -> None:
+        """The weather icon of the notification on screen, redrawn ANIM_FPS times a second as its own
+        small overlay over the panel (redrawing the whole panel that often is too much for a Pi 2)."""
+        from mvpi import gadgets
+        while True:
+            await asyncio.sleep(1 / ANIM_FPS)
+            a = self._anim
+            if not a or not self.mpv.ready.is_set() or (time.monotonic() >= self.toast_until and not self._anim_keep):
+                continue
+            try:
+                cond, night, x, y, size, bg = a
+                frame = int(time.monotonic() * ANIM_FPS) % gadgets.ANIM_FRAMES
+                pic = gadgets.weather_icon(cond, size, night, frame)
+                tile = Image.new("RGB", (size, size), bg)
+                tile.paste(pic, (0, 0), pic)
+                await self.show_overlay(ICON, tile, x, y)
+                self._anim_shown = True
+            except Exception:  # noqa: BLE001
+                log.exception("icon animation")
+                self._anim = None
+
+    def _scene_prepare(self, spec) -> tuple:
+        """All the scene's frames, turned for the screen and as BGRA: then each tick only writes bytes."""
+        from mvpi import scenes
+        out = []
+        for fr in scenes.frames(spec):
+            im, x, y = rotate_box(fr, spec.x, spec.y, self.cfg.width, self.cfg.height, self.cfg.rotate)
+            out.append((bgra(im), x, y, im.width, im.height))
+        return spec.key, out
+
+    async def scene_loop(self) -> None:
+        """The weather scene, scenes.FPS frames a second, as its own overlay over the panel."""
+        from mvpi import scenes
+        prep: asyncio.Task | None = None
+        while True:
+            await asyncio.sleep(1 / scenes.FPS)
+            sc = self._scene
+            if sc is None or not self.mpv.ready.is_set():
+                continue
+            if sc.key not in self._scene_frames:
+                if prep is None:
+                    prep = asyncio.create_task(asyncio.to_thread(self._scene_prepare, sc))
+                if not prep.done():
+                    continue
+                try:
+                    key, out = prep.result()
+                    while len(self._scene_frames) >= 2:          # keep the latest two
+                        self._scene_frames.pop(next(iter(self._scene_frames)))
+                    self._scene_frames[key] = out
+                except Exception:  # noqa: BLE001
+                    log.exception("weather scene")
+                    self._scene = None
+                prep = None
+                continue
+            try:
+                frames = self._scene_frames[sc.key]
+                raw, x, y, w, h = frames[int(time.monotonic() * scenes.FPS) % len(frames)]
+                buf = self._bufs[SCENE] = self._bufs.get(SCENE, 0) ^ 1
+                path = os.path.join(self.cfg.shm_dir, f"mvpi-{SCENE}-{buf}.bgra")
+                Path(path).write_bytes(raw)
+                await self.mpv.command("overlay-add", SCENE, x, y, path, 0, "bgra", w, h, w * 4)
+                self._scene_shown = True
+            except MpvError:
+                pass
+            except Exception:  # noqa: BLE001
+                log.exception("weather scene")
+                self._scene = None
 
     async def show_overlay(self, oid: int, img: Image.Image, x: int, y: int) -> None:
         """Hand mpv a picture to draw over the video (raw BGRA in shared memory). x, y: in the
         landscape layout; turned for the real screen when `rotate` is set."""
         img, x, y = rotate_box(img, x, y, self.cfg.width, self.cfg.height, self.cfg.rotate)
-        self._buf ^= 1                               # double buffer: mpv may still read the other one
-        path = os.path.join(self.cfg.shm_dir, f"mvpi-{oid}-{self._buf}.bgra")
+        buf = self._bufs[oid] = self._bufs.get(oid, 0) ^ 1   # double buffer: mpv may still read the other one
+        path = os.path.join(self.cfg.shm_dir, f"mvpi-{oid}-{buf}.bgra")
         raw = await asyncio.to_thread(bgra, img)
         Path(path).write_bytes(raw)
         with contextlib.suppress(MpvError):
@@ -350,7 +497,14 @@ class Agent:
             self._disk_ids = hamod.pc_disk_ids(await self.ha.entity_ids(), self.cfg.pc_prefix, disks)
         ids = hamod.pc_entities(self.cfg.pc_prefix, disks, self._disk_ids)
         ids += [e for e in (self.cfg.music_player, self.cfg.weather) if e] + ["sun.sun"]
+        pp = self.cfg.printer_prefix
+        if pp:
+            ids.append(pp + "print_status")              # the other printer sensors only while it prints
         st = await self.ha.states(ids)
+        self.printer = None
+        if pp and hamod.printer_from_states(st, pp, self.cfg.printer_printing) is not None:
+            st.update(await self.ha.states([e for e in hamod.printer_entities(pp) if e not in st]))
+            self.printer = hamod.printer_from_states(st, pp, self.cfg.printer_printing)
         self.pc = hamod.pc_from_states(st, self.cfg.pc_prefix, disks, self._disk_ids)
         self.net.append((self.pc.get("down"), self.pc.get("up")) if self.pc else (None, None))
         self.cpu_hist.append((self.pc.get("cpu"), tuple(self.pc.get("cores") or ())) if self.pc else (None, ()))
@@ -417,7 +571,7 @@ class Agent:
             web.post("/play", self.h_play), web.post("/pause", self.h_pause), web.post("/stop", self.h_stop),
             web.post("/notify", self.h_notify), web.post("/caption", self.h_caption),
             web.get("/status", self.h_status), web.get("/events", self.h_events),
-            web.get("/frame", self.h_frame), web.post("/volume", self.h_volume)])
+            web.get("/frame", self.h_frame), web.post("/volume", self.h_volume), web.get("/panel", self.h_panel)])
         return app
 
     async def h_play(self, req: web.Request) -> web.Response:
@@ -438,9 +592,29 @@ class Agent:
         await self.stop()
         return web.json_response({"ok": True})
 
+    async def h_panel(self, req: web.Request) -> web.Response:
+        """The screen as the agent last drew it (landscape PNG): the panel, and in video mode the latest
+        captured frame in the video area. For screenshots: the screen itself cannot be read back on a Pi."""
+        if not self.panel_img:
+            raise web.HTTPNotFound(text="nothing drawn yet")
+        img, x = self.panel_img
+
+        def compose() -> bytes:
+            full = Image.new("RGB", (self.cfg.width, self.cfg.height), (0, 0, 0))
+            if x and self.frame:
+                with contextlib.suppress(OSError):
+                    fr = Image.open(io.BytesIO(self.frame)).convert("RGB")
+                    full.paste(fr.resize((x, self.cfg.height)), (0, 0))
+            full.paste(img.convert("RGB"), (x, 0))
+            out = io.BytesIO()
+            full.save(out, "PNG")
+            return out.getvalue()
+        return web.Response(body=await asyncio.to_thread(compose), content_type="image/png")
+
     async def h_notify(self, req: web.Request) -> web.Response:
         b = await req.json()
-        self.notify(str(b.get("title") or ""), str(b.get("message") or ""), int(b.get("ms") or 4000))
+        self.notify(str(b.get("title") or ""), str(b.get("message") or ""), int(b.get("ms") or 4000),
+                    str(b.get("level") or "info"), str(b.get("icon") or ""))
         return web.json_response({"ok": True})
 
     async def h_caption(self, req: web.Request) -> web.Response:
@@ -499,13 +673,29 @@ class Agent:
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", self.cfg.port).start()
         log.info("%s listening on port %s", self.cfg.name, self.cfg.port)
+        if self.cfg.mqtt_host:
+            loop = asyncio.get_running_loop()
+            c = self.cfg
+            self.bus = LcdBus(c.mqtt_host, c.mqtt_port, *self.mqtt_login, c.mqtt_id, c.mqtt_name, c.mqtt_announce,
+                              c.mqtt_topic, (c.width, c.height),
+                              lambda a: loop.call_soon_threadsafe(self.notify, a.title, a.text, int(a.seconds * 1000),
+                                                                  a.level, a.icon),
+                              c.mqtt_summary, lambda b: loop.call_soon_threadsafe(self.set_homelab, b), c.mqtt_group)
+            try:
+                self.bus.start()
+            except Exception as err:                 # paho missing, bad host...: the rest keeps working
+                log.warning("MQTT off: %s", err)
+                self.bus = None
         tasks = [asyncio.create_task(c) for c in (self.mpv.run(), self.ha_loop(), self.panel_loop(),
-                                                  self.register_loop())]
+                                                  self.register_loop(), self.anim_loop(),
+                                                  self.scene_loop())]
         try:
             await asyncio.gather(*tasks)
         finally:
             for t in tasks:
                 t.cancel()
             await self.leave()
+            if self.bus:
+                await asyncio.to_thread(self.bus.stop)
             await runner.cleanup()
             await self.session.close()

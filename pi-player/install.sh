@@ -9,7 +9,7 @@ USER_NAME="${SUDO_USER:-pi}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 apt-get update
-apt-get install -y --no-install-recommends mpv python3-aiohttp python3-pil python3-yaml \
+apt-get install -y --no-install-recommends mpv python3-aiohttp python3-pil python3-yaml python3-paho-mqtt \
     fonts-dejavu-core fonts-roboto-unhinted squeezelite libhidapi-libusb0 python3-pip
 # Stream Deck library: Debian's package (0.9.1) predates the Stream Deck + dials and touch strip
 pip3 install --break-system-packages --no-deps 'streamdeck>=0.9.5'
@@ -22,6 +22,7 @@ if [ ! -f /etc/mvpi/mvpi.env ]; then
     printf 'HA_TOKEN=\nMA_TOKEN=\n' > /etc/mvpi/mvpi.env
 fi
 grep -q '^MA_TOKEN=' /etc/mvpi/mvpi.env || printf 'MA_TOKEN=\n' >> /etc/mvpi/mvpi.env
+grep -q '^MQTT_USER=' /etc/mvpi/mvpi.env || printf 'MQTT_USER=\nMQTT_PASS=\n' >> /etc/mvpi/mvpi.env
 chown root:"$USER_NAME" /etc/mvpi/mvpi.env
 chmod 640 /etc/mvpi/mvpi.env
 

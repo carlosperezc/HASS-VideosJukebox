@@ -279,3 +279,138 @@ def test_gadget_idle_layout_draws_with_and_without_data():
                  PanelData(now=datetime(2026, 2, 1, 0, 0))):
         img = render("idle", data, Fonts(), (1920, 480), "HACKINTOSH")
         assert img.size == (1920, 480)
+
+
+def test_lcd_notifier_alerts_become_banners():
+    """lcd_notifier's alerts (protocol 2 alert_v2, or protocol 1 text) as the bar screen shows them."""
+    from mvpi.lcdbus import announcement, parse_alert
+    a = parse_alert(b'{"title":"Docker","text":"pihole stopped\\nexit code 137","level":"alarm","duration":20}')
+    assert (a.title, a.text, a.level, a.seconds) == ("Docker", "pihole stopped  ·  exit code 137", "alarm", 20)
+    a = parse_alert('{"text":"Rain at 15:00\\n{temp} C","duration":0}')     # protocol 1: no title, a variable
+    assert (a.title, a.text, a.level, a.seconds) == ("Rain at 15:00", "C", "info", 15)
+    assert parse_alert('{"widgets":[{"type":"text"}]}') is None             # nothing a banner can show
+    assert parse_alert('{"title":"x","level":"weird","duration":999}').level == "info"
+    assert parse_alert("plain words").title == "plain words"
+    ann = announcement("bar", "bar", "lcd/bar", 1920, 462)
+    assert ann["proto"] == 2 and "alert_v2" in ann["features"] and ann["screen"]["width"] == 1920
+
+
+def test_banner_takes_the_alert_level_colour(tmp_path):
+    from mvpi.panel import ACCENT, RED, Fonts, PanelData, render
+    long = "pihole stopped, exit code 137, restarted 3 times in the last hour " * 3
+    for level, colour in (("alarm", RED), ("info", ACCENT)):
+        img = render("idle", PanelData(toast=("Docker", long, level)), Fonts(), (1920, 462))
+        assert img.getpixel((25, 40)) == colour                              # the level stripe
+    agent = Agent(Config(shm_dir=str(tmp_path)), mpv=FakeMpv())
+    agent.notify("3D print", "45 %", 5000, "ok")
+    assert agent.toast == ("3D print", "45 %", "ok", "")
+
+
+def test_home_lab_page_comes_from_lcd_notifiers_summary(tmp_path):
+    from mvpi.panel import RED, Fonts, PanelData, render
+    lab = {"systems": [{"name": "HA", "level": "ok", "text": "OK"}, {"name": "Docker", "level": "down", "text": "DOWN"}],
+           "problems": ["Docker DOWN"], "backups": [{"text": "NAS ok 12 Dec", "level": "ok"}], "time": 1797570287}
+    agent = Agent(Config(shm_dir=str(tmp_path), idle_page_s=1), mpv=FakeMpv())
+    assert agent.fresh_homelab() is None and agent.idle_page() == 0
+    agent.set_homelab(lab)
+    assert agent.fresh_homelab()["problems"] == ["Docker DOWN"]
+    import mvpi.agent as am
+    real = am.time.monotonic
+    try:                                     # pages turn every idle_page_s: clock, then home lab (PC is off)
+        base = real()
+        seen = []
+        for i in range(4):
+            am.time.monotonic = lambda i=i: base + i
+            seen.append(agent.idle_page())
+    finally:
+        am.time.monotonic = real
+    assert set(seen) == {0, 2}
+    img = render("idle", PanelData(page=2, homelab=lab), Fonts(), (1920, 462))
+    assert img.getpixel((653, 140)) == RED                                    # Docker's tile stripe
+
+
+def test_3d_print_replaces_weather_while_printing():
+    from mvpi.panel import Fonts, PanelData, render
+    st = {f"sensor.p_{k}": {"state": v} for k, v in dict(
+        print_status="printing", print_progress="57", time_remaining="4800", time_elapsed="7500",
+        print_filename="Benchy.gcode", print_layer="unknown", nozzle_temperature="210").items()}
+    pr = ha.printer_from_states(st, "sensor.p_", ["printing", "paused"])
+    assert pr["progress"] == 57 and pr["file"] == "Benchy" and pr["layer"] is None and pr["bed"] is None
+    st["sensor.p_print_status"] = {"state": "complete"}
+    assert ha.printer_from_states(st, "sensor.p_", ["printing"]) is None
+    render("idle", PanelData(printer=pr), Fonts(), (1920, 462))
+
+
+def test_notifications_fill_the_stats_column_while_music_plays(tmp_path):
+    """HA's weather / door alerts: the latest weather replaces the previous one in the recent list; with music
+    the notification takes the PC column, then the recent list does; the weather icon is animated."""
+    from mvpi.lcdbus import parse_alert
+    from mvpi.panel import Fonts, PanelData, render
+    a = parse_alert('{"title":"Porte ouverte","level":"warn","icon":"door_open","text":"Porte arriere\\n17:08"}')
+    assert a.icon == "door_open" and a.text == "Porte arriere  \u00b7  17:08"
+    agent = Agent(Config(shm_dir=str(tmp_path)), mpv=FakeMpv())
+    agent.notify("Montreal", "-3 C", 10000, "info", "snow")
+    agent.notify(a.title, a.text, 8000, a.level, a.icon)
+    agent.notify("Montreal", "-4 C", 10000, "info", "cloudy")
+    assert [n["title"] for n in agent.notes] == ["Porte ouverte", "Montreal"] and agent.notes[-1]["text"] == "-4 C"
+    music = {"title": "Pride", "artist": "U2", "state": "playing", "position": 10, "duration": 200}
+    img = render("music", PanelData(music=music, toast=agent.toast), Fonts(), (1920, 462))
+    assert img.info["anim"][0] == "cloudy"
+    notes = list(agent.notes)[::-1]
+    img = render("music", PanelData(music=music, notes=notes), Fonts(), (1920, 462))
+    assert "anim" not in img.info                       # the recent list is still
+    img = render("video", PanelData(video={"artist": "x"}, toast=("Porte", "x", "warn", "door_open")), Fonts(), (1100, 462))
+    assert img.getpixel((40, 462 - 20)) != img.getpixel((40, 300))   # the card sits in the bottom strip
+
+
+def test_panel_screenshot(tmp_path):
+    from PIL import Image
+    agent = Agent(Config(shm_dir=str(tmp_path), width=1920, height=462), mpv=FakeMpv())
+    agent.panel_img = (Image.new("RGB", (1100, 462), (1, 2, 3)), 820)
+
+    async def go():
+        from aiohttp.test_utils import make_mocked_request
+        r = await agent.h_panel(make_mocked_request("GET", "/panel"))
+        return Image.open(__import__("io").BytesIO(r.body))
+    img = asyncio.run(go())
+    assert img.size == (1920, 462) and img.getpixel((900, 10)) == (1, 2, 3)
+
+
+def test_storage_tiles_and_pages(tmp_path):
+    from unittest import mock
+    from mvpi.panel import Fonts, PanelData, render
+    agent = Agent(Config(shm_dir=str(tmp_path), tile_s=10, idle_page_s=10), mpv=FakeMpv())
+    agent.wx = {"cond": "sunny", "temp": 3}
+    lab = {"systems": [], "pools": [{"name": "tank", "pct": 74, "free": 7700, "ok": True}],
+           "shares": [{"name": "media", "pool": "tank", "used": 12400, "pct": 43}],
+           "disks": [{"name": "sda", "temp": 52}],
+           "jobs": [{"name": "media", "failed": True, "files": 3, "gb": 1.0, "last": 1797000000}],
+           "bkdisks": [{"name": "4tb_a", "used": 100, "free": 21}]}
+    agent.set_homelab(lab)
+    seen = set()
+    for i in range(5):
+        with mock.patch("time.monotonic", return_value=agent.homelab["_at"] + i * 10):
+            seen.add(agent.music_tile())
+    assert seen == {"notes", "weather", "nas", "shares", "backups"}
+    for tile in seen:
+        img = render("music", PanelData(music={"title": "x"}, wx=agent.wx, homelab=lab, tile=tile), Fonts(), (1920, 462))
+        assert ("scene" in img.info) == (tile == "weather")
+    for page in (3, 4):
+        render("idle", PanelData(homelab=lab, page=page), Fonts(), (1920, 462))
+
+
+def test_weather_scene_frames(tmp_path):
+    from mvpi import scenes
+    from mvpi.panel import Fonts, PanelData, render
+    img = render("idle", PanelData(wx={"cond": "rainy", "temp": 4}), Fonts(), (1920, 462))
+    spec = img.info["scene"]
+    frames = scenes.frames(spec)
+    assert len(frames) == scenes.FRAMES and frames[0].size == (spec.w, spec.h)
+    assert frames[0].tobytes() != frames[5].tobytes()          # it moves
+    agent = Agent(Config(shm_dir=str(tmp_path), rotate=90), mpv=FakeMpv())
+    key, out = agent._scene_prepare(spec)
+    raw, x, y, w, h = out[0]
+    assert key == spec.key and (w, h) == (spec.h, spec.w) and len(raw) == w * h * 4
+    # a notification on screen: no animation (it would cover the banner)
+    img = render("idle", PanelData(wx={"cond": "rainy", "temp": 4}, toast=("Door", "open")), Fonts(), (1920, 462))
+    assert "scene" not in img.info

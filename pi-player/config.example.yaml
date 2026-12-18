@@ -24,6 +24,20 @@ pc:                                 # sensors published by PC Monitor (X:\PC_Mon
   prefix: sensor.hackintosh_
   disks: [c, d, f, i, j]
 
+# lcd_notifier alerts (X:\lcd_notifier): this screen joins its LCD displays on MQTT and shows their
+# alerts as a banner. Login: MQTT_USER / MQTT_PASS in /etc/mvpi/mvpi.env. In lcd_notifier's config.yaml,
+# add the id to alerts.devices (and printer.devices for the 3D-print progress). Leave out to turn it off.
+# mqtt:
+#   host: mqtt.local
+#   port: 1883
+#   id: bar                         # the device name lcd_notifier uses
+#   summary: lcd/summary            # lcd_notifier's summary.topic: the "Home lab" idle page
+
+# 3D printer (ankerctl sensors in HA): while it prints, its progress replaces weather + network.
+# printer:
+#   prefix: sensor.ankermake_m5_    # "" = no printer
+#   printing: [printing, paused]
+
 # mpv on the bare console (no desktop). Keep --audio-device in line with squeezelite's output.
 # mpv_args: [mpv, --vo=gpu, --gpu-context=drm, "--hwdec=v4l2m2m-copy,auto-safe", --fullscreen, --no-osc,
 #            --osd-level=0, --no-input-default-bindings, --input-vo-keyboard=no, --audio-device=alsa/default,

@@ -27,6 +27,13 @@ Built for a **Raspberry Pi 2** and a **1920x462 bar screen**:
 - **Info panel.** Drawn with Pillow from Home Assistant (REST API, long-lived token) and shown as an mpv
   overlay. PC vitals come from PC Monitor (`X:\PC_Monitor`), the music from this Pi's Music Assistant
   player.
+- **Alerts.** With an `mqtt:` section the agent joins lcd_notifier's LCD displays (`X:\lcd_notifier`) on
+  MQTT: it announces itself as display `bar` (protocol 2, `alert_v2`) and shows each alert as a banner in
+  the alert's colour (info blue, ok green, warn orange, alarm red). lcd_notifier sends it what its
+  `alerts.devices` / `printer.devices` name. `POST /notify {"title", "message", "ms", "level"}` shows one too.
+- **Idle pages** (turning every `idle_page_s`): clock / weather / network / PC; the PC details while the PC
+  is on; **Home lab** (display3's systems tiles and backups lines, from lcd_notifier's retained
+  `lcd/summary`) while it comes. While the 3D printer prints, its progress replaces weather and network.
 - **Music.** squeezelite makes the Pi a Music Assistant player on the USB audio adapter. A video pauses
   the music; music started from Music Assistant pauses the video (shown as paused in HA).
 

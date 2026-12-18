@@ -12,3 +12,6 @@ kodi-addon/*.zip
 
 # Pi SD images (built locally, too big for git)
 pi-image/
+
+# display3 weather photos (lcd_notifier assets/bg/bg_w_*.png): not ours to publish
+pi-player/weather/

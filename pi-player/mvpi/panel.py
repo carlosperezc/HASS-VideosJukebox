@@ -65,12 +65,16 @@ class PanelData:
     pc: dict | None = None          # see ha.HomeAssistant.pc()
     video: dict | None = None       # the jukebox's meta for the playing item, + position
     music: dict | None = None       # Music Assistant on this Pi: title, artist, album, position, duration, cover
-    toast: tuple[str, str] | None = None
+    toast: tuple | None = None     # (title, text[, level[, icon]]): the notification on screen now
+    notes: list = field(default_factory=list)   # recent notifications, newest first: {title, text, level, icon, at}
     weather: str = ""
     wx: dict | None = None          # weather details for the gadget layout (ha.weather_info)
     net: list = field(default_factory=list)   # recent (down, up) kB/s, oldest first
     cpu_hist: list = field(default_factory=list)   # recent (cpu %, (core %, ...)), oldest first
-    page: int = 0                   # idle layout: 0 clock/weather/calendar, 1 PC details
+    page: int = 0                   # idle layout: 0 clock/weather/network/PC, 1 PC details, 2 home lab
+    homelab: dict | None = None     # lcd_notifier's summary: systems, problems, backups
+    printer: dict | None = None     # the 3D printer while it prints (ha.printer_from_states)
+    tile: str = "notes"             # music layout, under the clock: notes, weather, nas, shares or backups
 
 
 def fmt_time(s: float | None) -> str:
@@ -241,13 +245,135 @@ def pc_strip(p: Painter, pc: dict | None, x, y, w, h, name="PC"):
         p.bar(dx, cy + 10, cols - 40, 10, dk["used"] / 100, level(dk["used"]))
 
 
-def toast(p: Painter, data: PanelData, w):
+# banner colours per alert level (LCD_Display docs/MULTI_DISPLAY.md §2): accent, card
+TOAST_LEVELS = {"info": (ACCENT, (22, 44, 60)), "ok": (GREEN, (24, 48, 30)),
+                "warn": (AMBER, (60, 44, 18)), "alarm": (RED, (66, 24, 34))}
+
+
+def wrap(p: Painter, s: str, size: int, width: int, max_lines: int) -> list[str]:
+    """Words of s on at most max_lines lines of width px (the last one cut with "…")."""
+    font = p.f.get(size, False)
+    lines, cur = [], ""
+    for word in s.split():
+        t = f"{cur} {word}".strip()
+        if cur and p.d.textlength(t, font=font) > width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = t
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines - 1] + [" ".join(lines[max_lines - 1:])]
+    return lines
+
+
+# alert icons (LCD_Display docs/MULTI_DISPLAY.md §2) that are weather: HA condition, night
+WEATHER_ICONS = {"sun": ("sunny", False), "clear": ("clear-night", True), "moon": ("clear-night", True),
+                 "night": ("clear-night", True), "cloud": ("cloudy", False), "cloudy": ("cloudy", False),
+                 "partly": ("partlycloudy", False), "partly_night": ("partlycloudy", True),
+                 "rain": ("rainy", False), "pouring": ("pouring", False), "snow": ("snowy", False),
+                 "sleet": ("snowy-rainy", False), "thunder": ("lightning-rainy", False), "fog": ("fog", False),
+                 "wind": ("windy", False)}
+
+
+def toast_note(data: PanelData) -> dict | None:
+    """The notification on screen now as a note dict."""
     if not data.toast:
+        return None
+    t = tuple(data.toast) + ("info", "")
+    return {"title": t[0], "text": t[1], "level": t[2] or "info", "icon": t[3] or "", "at": data.now.timestamp()}
+
+
+def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=None) -> None:
+    """The alert's icon centred on (cx, cy): a weather picture (animated by the agent, see img.info["anim"])
+    or a status symbol in the level colour."""
+    from . import gadgets as g
+    if icon in WEATHER_ICONS:
+        cond, night = WEATHER_ICONS[icon]
+        pic = g.weather_icon(cond, size, night)
+        x, y = cx - size // 2, cy - size // 2
+        p.img.paste(pic, (x, y), pic)
+        if bg is not None:                           # the agent redraws this square a few times a second
+            p.img.info["anim"] = (cond, night, x, y, size, bg)
         return
-    title, msg = data.toast
-    p.d.rounded_rectangle((20, 16, w - 20, 92), 16, fill=(60, 30, 40))
-    p.text((44, 54), title, 26, RED, bold=True, anchor="lm", width=w // 3)
-    p.text((44 + min(w // 3, 360) + 20, 54), msg, 26, TEXT, anchor="lm", width=w - 120 - min(w // 3, 360))
+    c = TOAST_LEVELS.get(lvl, TOAST_LEVELS["info"])[0]
+    d, r = p.d, size // 2
+    lw = max(3, size // 14)
+    if icon in ("door", "door_open"):
+        fw, fh = size * 0.5, size * 0.82
+        x0, y0 = cx - fw / 2, cy - fh / 2
+        d.rectangle((x0, y0, x0 + fw, y0 + fh), outline=c, width=lw)
+        if icon == "door_open":
+            d.polygon([(x0, y0), (x0 + fw * 0.62, y0 + fh * 0.1), (x0 + fw * 0.62, y0 + fh * 0.96), (x0, y0 + fh)], fill=c)
+        else:
+            d.ellipse((x0 + fw * 0.68, cy - lw, x0 + fw * 0.68 + 2 * lw, cy + lw), fill=c)
+        return
+    if icon in ("shield", "shield_off"):
+        pts = [(cx, cy - r * 0.9), (cx + r * 0.75, cy - r * 0.6), (cx + r * 0.65, cy + r * 0.3), (cx, cy + r * 0.9),
+               (cx - r * 0.65, cy + r * 0.3), (cx - r * 0.75, cy - r * 0.6)]
+        d.polygon(pts, outline=c, width=lw) if icon == "shield_off" else d.polygon(pts, fill=c)
+        if icon == "shield_off":
+            d.line((cx - r * 0.8, cy + r * 0.8, cx + r * 0.8, cy - r * 0.8), fill=c, width=lw)
+        return
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=c, width=lw)
+    if lvl == "ok" or icon == "ok":
+        d.line([(cx - r * 0.45, cy), (cx - r * 0.1, cy + r * 0.35), (cx + r * 0.5, cy - r * 0.35)], fill=c,
+               width=lw + 1, joint="curve")
+    elif lvl in ("warn", "alarm") or icon in ("warn", "alarm", "bell"):
+        d.line((cx, cy - r * 0.5, cx, cy + r * 0.12), fill=c, width=lw + 1)
+        d.ellipse((cx - lw, cy + r * 0.35 - lw, cx + lw, cy + r * 0.35 + lw), fill=c)
+    else:
+        d.ellipse((cx - lw, cy - r * 0.5 - lw, cx + lw, cy - r * 0.5 + lw), fill=c)
+        d.line((cx, cy - r * 0.15, cx, cy + r * 0.5), fill=c, width=lw + 1)
+
+
+def note_card(p: Painter, note: dict, x, y, w, h) -> None:
+    """One notification, large: icon, title, wrapped text, time."""
+    accent, card = TOAST_LEVELS.get(note.get("level"), TOAST_LEVELS["info"])
+    p.d.rounded_rectangle((x, y, x + w, y + h), 18, fill=card, outline=accent, width=2)
+    isz = max(40, min(h - 36, 130))
+    alert_icon(p, note.get("icon") or "", note.get("level") or "info", x + 18 + isz // 2, y + h // 2, isz, bg=card)
+    tx = x + 18 + isz + 22
+    tw = x + w - 22 - tx
+    p.text((tx, y + 22), note.get("title") or "", 30, accent, bold=True, width=tw)
+    n = max(1, (h - 74) // 34)
+    for i, ln in enumerate(wrap(p, note.get("text") or "", 26, tw, n)):
+        p.text((tx, y + 66 + 34 * i), ln, 26, TEXT, width=tw)
+
+
+def recent_notes(p: Painter, notes: list, x, y, w, h) -> None:
+    """The latest notifications, newest first: small icon, title, time, text."""
+    p.text((x, y), "NOTIFICATIONS", 20, GREY, bold=True)
+    rows = max(1, (h - 34) // 62)
+    for i, n in enumerate(notes[:rows]):
+        ry = y + 36 + i * 62
+        alert_icon(p, n.get("icon") or "", n.get("level") or "info", x + 20, ry + 24, 40)
+        when = datetime.fromtimestamp(n["at"]).strftime("%H:%M")
+        p.text((x + w, ry), when, 20, DIM, anchor="ra")
+        p.text((x + 52, ry), n.get("title") or "", 24, TEXT, bold=True, width=w - 52 - 70)
+        p.text((x + 52, ry + 30), n.get("text") or "", 20, GREY, width=w - 52)
+
+
+def toast(p: Painter, data: PanelData, w):
+    note = toast_note(data)
+    if not note:
+        return
+    title, msg, level, icon = note["title"], note["text"], note["level"], note["icon"]
+    accent, card = TOAST_LEVELS.get(level, TOAST_LEVELS["info"])
+    ix = 52 + (64 if icon else 0)                  # title after the icon
+    tw = min(w // 3, 380)                          # widest title
+    tx = ix + min(tw, int(p.d.textlength(title, font=p.f.get(28, True)))) + 36
+    lines = wrap(p, msg, 26, w - 20 - 30 - tx, 3) if msg else []
+    h = 76 + 36 * max(0, len(lines) - 1)
+    p.d.rounded_rectangle((20, 16, w - 20, 16 + h), 16, fill=card, outline=accent, width=2)
+    p.d.rounded_rectangle((20, 16, 32, 16 + h), 6, fill=accent)
+    if icon:
+        alert_icon(p, icon, level, 52 + 26, 16 + h // 2, 56, bg=card)
+    p.text((ix, 16 + h // 2), title, 28, accent, bold=True, anchor="lm", width=tw)
+    y0 = 16 + h // 2 - 18 * (len(lines) - 1)
+    for i, ln in enumerate(lines):
+        p.text((tx, y0 + 36 * i), ln, 26, TEXT, anchor="lm", width=w - 20 - 30 - tx)
 
 
 # ---------------------------------------------------------------- layouts
@@ -262,14 +388,31 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
         g.pc_page(p, data, pc_name, w, h)
         toast(p, data, w)
         return img
+    if data.page == 2 and data.homelab:
+        g.homelab_page(p, data.homelab, data.now, w, h)
+        toast(p, data, w)
+        return img
+    if data.page in (3, 4) and data.homelab:
+        (g.nas_page if data.page == 3 else g.backups_page)(p, data.homelab, w, h)
+        toast(p, data, w)
+        return img
     cs = min(300, h - 190)
     g.analog_clock(img, data.now, 200, 22 + cs // 2, cs)
     g.big_date(p, data.now, 200, 22 + cs + 14)
     sep = (34, 40, 50)
-    for sx in (400, 925, 1395):
-        p.d.line((sx, 30, sx, h - 30), fill=sep, width=1)
-    g.weather_block(p, data.wx, data.now, 430, 18, 465, h - 36)
-    g.net_meter(p, data.pc, data.net, 950, 20, 420, h - 40)
+    if data.printer:                               # printing: the print takes weather + network
+        for sx in (400, 1395):
+            p.d.line((sx, 30, sx, h - 30), fill=sep, width=1)
+        g.print_block(p, data.printer, data.now, 430, 20, 940, h - 40)
+    else:
+        for sx in (400, 925, 1395):
+            p.d.line((sx, 30, sx, h - 30), fill=sep, width=1)
+        if data.wx:                                # on its photo, animated (scenes.py)
+            g.weather_scene(p, data.wx, data.now, 410, 14, 505, h - 28, "idle", (6, 8, 12),
+                            animate=not toast_note(data))
+        else:
+            g.weather_block(p, data.wx, data.now, 430, 18, 465, h - 36)
+        g.net_meter(p, data.pc, data.net, 950, 20, 420, h - 40)
     g.pc_summary(p, data.pc, pc_name, 1420, 20, w - 1450, h - 40)
     toast(p, data, w)
     return img
@@ -292,12 +435,15 @@ def render_video(data: PanelData, fonts: Fonts, size=(1100, 462), pc_name="PC") 
     p.text((x, 128), title, 36, ACCENT, width=w - 72)
     p.progress(x, 192, w - 72, v.get("position"), v.get("duration"))
     up = v.get("up_next") or []
+    note = toast_note(data)
     if up:
         p.text((x, 236), "UP NEXT", 20, GREY, bold=True)
-        for i, line in enumerate(up[:3]):
+        for i, line in enumerate(up[:2 if note else 3]):
             p.text((x, 266 + i * 30), line, 24, GREY, width=w - 72)
-    pc_strip(p, data.pc, 20, h - 92, w - 40, 76, pc_name)
-    toast(p, data, w)
+    if note:                                       # the notification takes the PC strip's place
+        note_card(p, note, 20, h - 130, w - 40, 114)
+    else:
+        pc_strip(p, data.pc, 20, h - 92, w - 40, 76, pc_name)
     return img
 
 
@@ -328,7 +474,25 @@ def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") 
     p.text((rx, 30), data.now.strftime("%H:%M"), 84, TEXT, bold=True)
     p.text((rx + 4, 130), data.now.strftime("%a %d %b"), 26, GREY)
     pc = data.pc
-    if pc:
+    note = toast_note(data)
+    from . import gadgets as g
+    lab = data.homelab or {}
+    if note:                                       # under the clock: the notification now,
+        note_card(p, note, rx - 16, 180, col - 24, h - 200)
+    elif data.tile == "weather" and data.wx:       # else the tiles in turn (agent.music_tile)
+        g.weather_scene(p, data.wx, data.now, rx - 16, 180, col - 8, h - 200, "tile", BG)
+    elif data.tile == "nas" and lab.get("pools"):
+        g.tile_nas(p, lab, rx, 186, col - 40, h - 206)
+    elif data.tile == "shares" and lab.get("shares"):
+        g.tile_shares(p, lab, rx, 186, col - 40, h - 206)
+    elif data.tile == "backups" and (lab.get("jobs") or lab.get("bkdisks")):
+        g.tile_backups(p, lab, rx, 186, col - 40, h - 206)
+    elif data.notes and sum(1 for n in data.notes if n.get("icon") not in WEATHER_ICONS) >= 2:
+        recent_notes(p, data.notes, rx, 186, col - 40, h - 200)   # several real ones: the whole column
+    elif data.notes:                               # the latest ones over a compact PC block
+        recent_notes(p, data.notes, rx, 186, col - 40, 158)
+        pc_compact(p, pc, rx, 352, col - 40, pc_name)
+    elif pc:
         for i, (label, val) in enumerate((("CPU", pc.get("cpu")), ("RAM", pc.get("ram")))):
             ry = 190 + i * 64
             p.text((rx, ry), label, 22, GREY, bold=True)
@@ -343,8 +507,26 @@ def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") 
             p.text((w - 40, 380), f"{dk.get('free', 0):.0f} GB free", 22, TEXT, anchor="ra")
     else:
         p.text((rx, 200), f"{pc_name} is off", 26, DIM)
-    toast(p, data, w)
     return img
+
+
+def pc_compact(p: Painter, pc: dict | None, x, y, w, name="PC") -> None:
+    """CPU and RAM bars side by side, then network and the fullest disk: under the notifications."""
+    if not pc:
+        p.text((x, y + 20), f"{name} is off", 24, DIM)
+        return
+    half = (w - 30) // 2
+    for i, (label, val) in enumerate((("CPU", pc.get("cpu")), ("RAM", pc.get("ram")))):
+        bx = x + i * (half + 30)
+        p.text((bx, y), label, 20, GREY, bold=True)
+        p.text((bx + half, y), f"{val:.0f}%" if val is not None else "-", 22, level(val), bold=True, anchor="ra")
+        p.bar(bx, y + 30, half, 10, (val or 0) / 100, level(val))
+    p.text((x, y + 56), f"↓ {fmt_rate(pc.get('down'))}", 20, GREEN)
+    p.text((x + half + 30, y + 56), f"↑ {fmt_rate(pc.get('up'))}", 20, AMBER)
+    disks = [dk for dk in pc.get("disks") or [] if dk.get("used") is not None]
+    if disks:
+        dk = max(disks, key=lambda dd: dd["used"])
+        p.text((x + w, y + 56), f"{dk.get('mount', '')} {dk.get('free', 0):.0f} GB", 20, TEXT, anchor="ra")
 
 
 def render(mode: str, data: PanelData, fonts: Fonts, size: tuple[int, int], pc_name="PC") -> Image.Image:

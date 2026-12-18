@@ -217,3 +217,35 @@ def weather_info(st: dict | None, sun: dict | None = None, fc: dict | None = Non
         "sunrise": _local_hm(sa.get("next_rising")), "sunset": _local_hm(sa.get("next_setting")),
         "night": (sun or {}).get("state") == "below_horizon",
     }
+
+
+PRINTER_KEYS = ("print_status", "print_progress", "time_remaining", "time_elapsed", "print_filename",
+                "print_layer", "nozzle_temperature", "nozzle_target", "bed_temperature", "bed_target")
+
+
+def printer_entities(prefix: str) -> list[str]:
+    return [prefix + k for k in PRINTER_KEYS]
+
+
+def printer_from_states(st: dict, prefix: str, printing: list[str]) -> dict | None:
+    """The 3D printer (ankerctl sensors <prefix>print_status ...) while it prints, else None."""
+    def val(k):
+        s = st.get(prefix + k)
+        v = s.get("state") if s else None
+        return None if v in (None, "unknown", "unavailable", "") else v
+
+    def num(k):
+        try:
+            return float(val(k))
+        except (TypeError, ValueError):
+            return None
+    status = (val("print_status") or "").lower()
+    if status not in [x.lower() for x in printing]:
+        return None
+    name = val("print_filename") or ""
+    if name.lower().endswith(".gcode"):
+        name = name[:-6]
+    return {"status": status, "progress": num("print_progress"), "remaining": num("time_remaining"),
+            "elapsed": num("time_elapsed"), "file": name, "layer": val("print_layer"),
+            "nozzle": num("nozzle_temperature"), "nozzle_target": num("nozzle_target"),
+            "bed": num("bed_temperature"), "bed_target": num("bed_target")}
