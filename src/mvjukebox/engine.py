@@ -871,7 +871,12 @@ class Engine:
             data = await k.artwork(entry.kind, entry.video_id)
         except (KodiError, ValueError) as err:
             log.info("No artwork for %s %s: %s", entry.kind, entry.video_id, err)
-            return
+            data = None
+        if not data:                                # none in Kodi: a title card, not the last item's picture
+            from . import titlecard
+            np = self._describe(entry)
+            data = await asyncio.to_thread(titlecard.render, np.get("artist") or "", np.get("title") or "",
+                                           np.get("year"), entry.kind)
         if data and data != self.artwork:
             self.artwork = data
             self.artwork_version += 1
