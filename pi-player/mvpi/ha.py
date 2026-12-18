@@ -29,6 +29,15 @@ class HomeAssistant:
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return None
 
+    async def entity_ids(self) -> list[str]:
+        """Every entity id Home Assistant has (one larger request: used rarely)."""
+        try:
+            async with self.session.get(f"{self.url}/api/states", headers=self.headers, ssl=self.ssl,
+                                        timeout=aiohttp.ClientTimeout(total=20)) as r:
+                return [e["entity_id"] for e in await r.json()] if r.status == 200 else []
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+            return []
+
     async def states(self, ids: list[str]) -> dict[str, dict | None]:
         got = await asyncio.gather(*(self.state(i) for i in ids))
         return dict(zip(ids, got))
@@ -69,27 +78,55 @@ def _num(st: dict | None) -> float | None:
         return None
 
 
-def pc_entities(prefix: str, disks: list[str]) -> list[str]:
-    return [prefix + k for k in ("cpu", "ram", "net_down", "net_up", "top_cpu")] + \
-           [f"{prefix}disk_{d}" for d in disks]
+# PC Monitor's sensors. Home Assistant names entities after the sensor's display name, so a sensor can
+# be "..._download" rather than "..._net_down": every spelling is tried, the first one found wins.
+PC_KEYS = {"cpu": ("cpu",), "ram": ("ram",), "net_down": ("net_down", "download"),
+           "net_up": ("net_up", "upload"), "top_cpu": ("top_cpu", "top_process_cpu")}
 
 
-def pc_from_states(st: dict[str, dict | None], prefix: str, disks: list[str]) -> dict | None:
+def pc_disk_ids(all_ids, prefix: str, disks: list[str]) -> dict[str, str]:
+    """Disk letter -> its "used %" entity, found in Home Assistant's entity list: PC Monitor names them
+    after the disk, e.g. sensor.hackintosh_disk_c_windows_used."""
+    out = {}
+    for d in disks:
+        exact = f"{prefix}disk_{d}"
+        cands = sorted(e for e in all_ids if e == exact or (e.startswith(exact + "_") and e.endswith("_used")))
+        if cands:
+            out[d] = cands[0]
+    return out
+
+
+def pc_entities(prefix: str, disks: list[str], disk_ids: dict[str, str] | None = None) -> list[str]:
+    disk_ids = disk_ids or {}
+    return [prefix + n for names in PC_KEYS.values() for n in names] + \
+           [disk_ids.get(d, f"{prefix}disk_{d}") for d in disks]
+
+
+def _pick(st: dict, prefix: str, key: str) -> dict | None:
+    for n in PC_KEYS[key]:
+        if st.get(prefix + n):
+            return st[prefix + n]
+    return None
+
+
+def pc_from_states(st: dict[str, dict | None], prefix: str, disks: list[str],
+                   disk_ids: dict[str, str] | None = None) -> dict | None:
     """The PC Monitor sensors (X:\\PC_Monitor) as the panel wants them; None when the PC is off."""
-    cpu = st.get(prefix + "cpu")
+    disk_ids = disk_ids or {}
+    cpu = _pick(st, prefix, "cpu")
     if not cpu or cpu.get("state") in (None, "unavailable", "unknown"):
         return None
-    ram = st.get(prefix + "ram") or {}
+    ram = _pick(st, prefix, "ram") or {}
     ra = ram.get("attributes") or {}
     out = {
         "cpu": _num(cpu), "cores": (cpu.get("attributes") or {}).get("cores") or [],
         "ram": _num(ram), "ram_used": ra.get("used_gb"), "ram_total": ra.get("total_gb"),
-        "down": _num(st.get(prefix + "net_down")), "up": _num(st.get(prefix + "net_up")),
-        "top_cpu": ((st.get(prefix + "top_cpu") or {}).get("attributes") or {}).get("processes") or [],
+        "down": _num(_pick(st, prefix, "net_down")), "up": _num(_pick(st, prefix, "net_up")),
+        "top_cpu": ((_pick(st, prefix, "top_cpu") or {}).get("attributes") or {}).get("processes") or [],
         "disks": [],
     }
     for d in disks:
-        s = st.get(f"{prefix}disk_{d}")
+        s = st.get(disk_ids.get(d, f"{prefix}disk_{d}"))
         if not s:
             continue
         a = s.get("attributes") or {}

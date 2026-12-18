@@ -47,8 +47,8 @@ deck:                               # Stream Deck + on this Pi's USB (mvdeck); t
       - {label: Bureau, entity: light.wled_bureau_2, then: [{http: "http://wled.local/json/state", json: {ps: 5}}]}
       - {label: Outlook, entity: button.hackintosh_launch_outlook}
       - {label: Screenshot, entity: button.hackintosh_screenshot}
-      - {label: Apple Music, entity: button.hackintosh_launch_applemusic}
-      - {label: VS Code, entity: button.hackintosh_launch_vscode}
+      - {label: Apple Music, entity: button.hackintosh_launch_apple_music}
+      - {label: VS Code, entity: button.hackintosh_launch_vs_code}
   pages:                            # more Home Assistant pages after PC (push dial 2 to go through them)
     # - name: Lights
     #   keys:                       # up to 8; same key settings as the PC page

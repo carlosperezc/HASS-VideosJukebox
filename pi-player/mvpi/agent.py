@@ -101,6 +101,8 @@ class Agent:
         self.mpv = mpv or Mpv(cfg.mpv_args, cfg.mpv_socket, self.on_mpv, cfg.mpv_max_mb)
         self.mpv.on_event = self.on_mpv
         self.fonts = Fonts(cfg.font, cfg.font_bold)
+        self._disk_ids: dict[str, str] = {}
+        self._disk_ids_at = -1e9
         self.clients: set[web.WebSocketResponse] = set()
         self.current: dict | None = None     # {"id", "meta", "entry"} of the stream on screen
         self.paused = False
@@ -306,10 +308,14 @@ class Agent:
     async def poll_ha(self) -> None:
         if not self.ha:
             return
-        ids = hamod.pc_entities(self.cfg.pc_prefix, self.cfg.pc_disks)
+        disks = self.cfg.pc_disks
+        if disks and len(self._disk_ids) < len(disks) and time.monotonic() - self._disk_ids_at > 600:
+            self._disk_ids_at = time.monotonic()        # find the disks' real entity names (10 min apart)
+            self._disk_ids = hamod.pc_disk_ids(await self.ha.entity_ids(), self.cfg.pc_prefix, disks)
+        ids = hamod.pc_entities(self.cfg.pc_prefix, disks, self._disk_ids)
         ids += [e for e in (self.cfg.music_player, self.cfg.weather) if e]
         st = await self.ha.states(ids)
-        self.pc = hamod.pc_from_states(st, self.cfg.pc_prefix, self.cfg.pc_disks)
+        self.pc = hamod.pc_from_states(st, self.cfg.pc_prefix, disks, self._disk_ids)
         self.weather = hamod.weather_text(st.get(self.cfg.weather)) if self.cfg.weather else ""
         was_playing = bool(self.music and self.music.get("state") == "playing")
         music = hamod.music_from_state(st.get(self.cfg.music_player)) if self.cfg.music_player else None

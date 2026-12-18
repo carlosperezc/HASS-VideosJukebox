@@ -240,3 +240,21 @@ def test_video_stretch_uses_the_aspect_override_not_keepaspect(tmp_path):
     assert props["video-aspect-override"] == "2.0000" and "keepaspect" not in props
     assert props["video-rotate"] == 270 and props["video-margin-ratio-top"] == 0.5
     assert asyncio.run(go(False))["video-aspect-override"] == "-1"
+
+
+def test_pc_sensors_named_after_their_display_names_are_found():
+    """Home Assistant names PC Monitor's entities after the sensor names: download, top_process_cpu,
+    disk_c_windows_used."""
+    all_ids = ["sensor.h_cpu", "sensor.h_disk_c_windows_used", "sensor.h_disk_c_windows_free",
+               "sensor.h_disk_d_used", "light.x"]
+    ids = ha.pc_disk_ids(all_ids, "sensor.h_", ["c", "d", "z"])
+    assert ids == {"c": "sensor.h_disk_c_windows_used", "d": "sensor.h_disk_d_used"}
+    assert "sensor.h_disk_c_windows_used" in ha.pc_entities("sensor.h_", ["c"], ids)
+    st = {"sensor.h_cpu": {"state": "12", "attributes": {"cores": [1, 2]}},
+          "sensor.h_download": {"state": "541"}, "sensor.h_upload": {"state": "20"},
+          "sensor.h_top_process_cpu": {"state": "a", "attributes": {"processes": [{"name": "a"}]}},
+          "sensor.h_disk_c_windows_used": {"state": "69.5", "attributes": {"mount": "C:", "label": "WINDOWS",
+                                                                              "free_gb": 283.5}}}
+    pc = ha.pc_from_states(st, "sensor.h_", ["c"], ids)
+    assert pc["down"] == 541 and pc["up"] == 20 and pc["top_cpu"][0]["name"] == "a"
+    assert pc["disks"] == [{"mount": "C:", "label": "WINDOWS", "used": 69.5, "free": 283.5}]
