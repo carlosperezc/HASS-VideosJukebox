@@ -53,30 +53,66 @@ def _clock_face(size: int) -> Image.Image:
     return img
 
 
-def analog_clock(img: Image.Image, now: datetime, cx: int, cy: int, size: int) -> None:
-    face = _clock_face(size).copy()
+@lru_cache(maxsize=4)
+def _station_face(size: int, bg: tuple) -> Image.Image:
+    """Station-clock dial: white disc, 60 minute strokes, 12 heavy hour bars (supersampled)."""
+    S = size * SS
+    face = Image.new("RGB", (S, S), bg)
+    d = ImageDraw.Draw(face)
+    c, r = S / 2, S / 2 * 0.98
+    d.ellipse((c - r, c - r, c + r, c + r), fill=(250, 250, 250))
+    for i in range(60):
+        a = math.radians(i * 6)
+        hour = i % 5 == 0
+        r0, w = (r * 0.70, r * 0.085) if hour else (r * 0.88, r * 0.028)
+        r1 = r * 0.95
+        dx, dy = math.sin(a), -math.cos(a)
+        px, py = -dy * w / 2, dx * w / 2
+        d.polygon([(c + dx * r0 + px, c + dy * r0 + py), (c + dx * r1 + px, c + dy * r1 + py),
+                   (c + dx * r1 - px, c + dy * r1 - py), (c + dx * r0 - px, c + dy * r0 - py)], fill=(10, 10, 10))
+    return face
+
+
+def station_clock(now: datetime, size: int, seconds: float | None = None, bg=(6, 8, 12)) -> Image.Image:
+    """The clock as an RGB square. seconds: where the red second hand is (None: no second hand).
+    Like a railway clock the minute hand moves once a minute; see second_angle for the sweep."""
+    face = _station_face(size, bg).copy()
     S = size * SS
     d = ImageDraw.Draw(face)
-    c = S / 2
+    c, r = S / 2, S / 2 * 0.98
 
-    def hand(angle, length, width, color):
+    def bar(angle, front, back, w_front, w_back, colour):
         a = math.radians(angle)
-        tail = length * 0.16
-        d.line([(c - tail * math.sin(a), c + tail * math.cos(a)), (c + length * math.sin(a), c - length * math.cos(a))],
-               fill=color, width=int(width))
-        d.ellipse((c + length * math.sin(a) - width / 2, c - length * math.cos(a) - width / 2,
-                   c + length * math.sin(a) + width / 2, c - length * math.cos(a) + width / 2), fill=color)
+        dx, dy = math.sin(a), -math.cos(a)
+        px, py = -dy, dx
+        d.polygon([(c - dx * back + px * w_back / 2, c - dy * back + py * w_back / 2),
+                   (c + dx * front + px * w_front / 2, c + dy * front + py * w_front / 2),
+                   (c + dx * front - px * w_front / 2, c + dy * front - py * w_front / 2),
+                   (c - dx * back - px * w_back / 2, c - dy * back - py * w_back / 2)], fill=colour)
 
-    hour = (now.hour % 12 + now.minute / 60) * 30
-    minute = now.minute * 6
-    shadow = (40, 0, 4)
-    hand(hour, S * 0.26, S * 0.05, shadow)
-    hand(minute, S * 0.38, S * 0.034, shadow)
-    hand(hour, S * 0.26, S * 0.042, (248, 244, 240))
-    hand(minute, S * 0.38, S * 0.028, (248, 244, 240))
-    d.ellipse((c - S * 0.035, c - S * 0.035, c + S * 0.035, c + S * 0.035), fill=ORANGE)
-    small = face.resize((size, size), Image.LANCZOS)
-    img.paste(small, (int(cx - size / 2), int(cy - size / 2)), small)
+    black = (10, 10, 10)
+    bar((now.hour % 12 + now.minute / 60) * 30, r * 0.64, r * 0.24, r * 0.10, r * 0.13, black)
+    bar(now.minute * 6, r * 0.93, r * 0.24, r * 0.07, r * 0.10, black)
+    if seconds is not None:
+        red = (204, 20, 26)
+        a = math.radians(seconds)
+        dx, dy = math.sin(a), -math.cos(a)
+        bar(seconds, r * 0.62, r * 0.31, r * 0.026, r * 0.026, red)
+        cx, cy, dr = c + dx * r * 0.62, c + dy * r * 0.62, r * 0.105
+        d.ellipse((cx - dr, cy - dr, cx + dr, cy + dr), fill=red)
+    return face.reduce(SS)
+
+
+def second_angle(now: datetime) -> float:
+    """Railway sweep: once round in 58.5 s, then a pause at 12 until the minute hand jumps."""
+    s = now.second + now.microsecond / 1e6
+    return min(s / 58.5, 1.0) * 360 % 360
+
+
+def analog_clock(img: Image.Image, now: datetime, cx: int, cy: int, size: int) -> None:
+    img.paste(station_clock(now, size, second_angle(now), img.getpixel((int(cx), int(cy - size / 2 + 1)))),
+              (int(cx - size / 2), int(cy - size / 2)))
+    img.info["clock"] = (int(cx - size / 2), int(cy - size / 2), size)
 
 
 # ---------------------------------------------------------------- weather icon

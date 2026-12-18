@@ -415,6 +415,8 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
         g.net_meter(p, data.pc, data.net, 950, 20, 420, h - 40)
     g.pc_summary(p, data.pc, pc_name, 1420, 20, w - 1450, h - 40)
     toast(p, data, w)
+    if toast_note(data):                           # the banner is on top: the clock keeps still
+        img.info.pop("clock", None)
     return img
 
 

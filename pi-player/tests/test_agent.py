@@ -414,3 +414,15 @@ def test_weather_scene_frames(tmp_path):
     # a notification on screen: no animation (it would cover the banner)
     img = render("idle", PanelData(wx={"cond": "rainy", "temp": 4}, toast=("Door", "open")), Fonts(), (1920, 462))
     assert "scene" not in img.info
+
+
+def test_station_clock():
+    from datetime import datetime
+    from mvpi.gadgets import second_angle, station_clock
+    from mvpi.panel import Fonts, PanelData, render
+    assert second_angle(datetime(2026, 1, 1, 10, 0, 0)) == 0
+    assert abs(second_angle(datetime(2026, 1, 1, 10, 0, 29, 250000)) - 180) < 0.01
+    assert second_angle(datetime(2026, 1, 1, 10, 0, 59)) == 0          # waits at 12
+    assert station_clock(datetime(2026, 1, 1, 10, 9), 250, 90).size == (250, 250)
+    assert "clock" in render("idle", PanelData(), Fonts(), (1920, 462)).info
+    assert "clock" not in render("idle", PanelData(toast=("a", "b")), Fonts(), (1920, 462)).info

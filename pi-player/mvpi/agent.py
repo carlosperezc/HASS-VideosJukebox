@@ -32,6 +32,8 @@ from mvpi.panel import WEATHER_ICONS, Fonts, PanelData, bgra, render
 log = logging.getLogger("mvpi")
 
 PANEL, CAPTION, ICON = 0, 1, 2   # mpv overlay ids (higher ids are drawn on top)
+CLOCK = 4                        # overlay id of the analog clock while its second hand moves
+CLOCK_FPS = 5
 SCENE = 3                        # overlay id of the animated weather scene (scenes.py)
 ANIM_FPS = 6                     # the weather icon of a notification
 
@@ -150,6 +152,8 @@ class Agent:
         self._anim_shown = False
         self._anim_keep = False                # the icon belongs to a tile, not a notification: keep animating
         self._scene = None                     # scenes.Spec of the weather scene on screen
+        self._clock = None                     # (x, y, size) of the analog clock on screen
+        self._clock_shown = False
         self._scene_frames: dict = {}            # key -> [(raw bgra, x, y, w, h), ...] ready for mpv (idle + music)
         self._scene_shown = False
         self.panel_img: tuple[Image.Image, int] | None = None   # the last panel drawn, and its x (GET /panel)
@@ -345,6 +349,11 @@ class Agent:
         self._anim_keep = bool(a and img.info.get("anim_keep"))
         if not a and self._anim_shown:
             await self.hide_icon()
+        self._clock = (img.info["clock"][0] + x,) + tuple(img.info["clock"][1:]) if "clock" in img.info else None
+        if self._clock is None and self._clock_shown:
+            self._clock_shown = False
+            with contextlib.suppress(MpvError):
+                await self.mpv.command("overlay-remove", CLOCK)
         sc = img.info.get("scene")
         if sc is not None:
             sc.x += x
@@ -427,6 +436,26 @@ class Agent:
             except Exception:  # noqa: BLE001
                 log.exception("weather scene")
                 self._scene = None
+
+    async def clock_loop(self) -> None:
+        """The analog clock's red second hand: the clock redrawn CLOCK_FPS times a second as its own overlay."""
+        from mvpi import gadgets
+        while True:
+            await asyncio.sleep(1 / CLOCK_FPS)
+            ck = self._clock
+            if ck is None or not self.mpv.ready.is_set():
+                continue
+            try:
+                x, y, size = ck
+                now = datetime.now()
+                img = await asyncio.to_thread(gadgets.station_clock, now, size, gadgets.second_angle(now))
+                if self._clock != ck:                  # the page changed meanwhile
+                    continue
+                await self.show_overlay(CLOCK, img, x, y)
+                self._clock_shown = True
+            except Exception:  # noqa: BLE001
+                log.exception("clock")
+                self._clock = None
 
     async def show_overlay(self, oid: int, img: Image.Image, x: int, y: int) -> None:
         """Hand mpv a picture to draw over the video (raw BGRA in shared memory). x, y: in the
@@ -688,7 +717,7 @@ class Agent:
                 self.bus = None
         tasks = [asyncio.create_task(c) for c in (self.mpv.run(), self.ha_loop(), self.panel_loop(),
                                                   self.register_loop(), self.anim_loop(),
-                                                  self.scene_loop())]
+                                                  self.scene_loop(), self.clock_loop())]
         try:
             await asyncio.gather(*tasks)
         finally:
