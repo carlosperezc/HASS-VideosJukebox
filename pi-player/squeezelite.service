@@ -1,0 +1,19 @@
+# Replaces Debian's /etc/init.d/squeezelite, which splits a player name with a space ("Bar screen")
+# into two words, so squeezelite quits at once. ${VAR} keeps a value as a single argument;
+# $SB_EXTRA_ARGS is split on purpose.
+[Unit]
+Description=squeezelite (Music Assistant player)
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Environment="SL_NAME=Bar screen" "SL_SOUNDCARD=default" "SB_EXTRA_ARGS="
+EnvironmentFile=-/etc/default/squeezelite
+ExecStart=/usr/bin/squeezelite -n ${SL_NAME} -o ${SL_SOUNDCARD} $SB_EXTRA_ARGS
+Restart=always
+RestartSec=5
+DynamicUser=yes
+SupplementaryGroups=audio
+
+[Install]
+WantedBy=multi-user.target

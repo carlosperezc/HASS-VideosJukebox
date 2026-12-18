@@ -42,6 +42,7 @@ if [ -f /etc/default/squeezelite ] && ! grep -q '^SB_EXTRA_ARGS=.*-C' /etc/defau
     } >> /etc/default/squeezelite
 fi
 
+cp "$HERE/squeezelite.service" /etc/systemd/system/   # replaces the init script (name with a space)
 systemctl daemon-reload
 systemctl enable mvpi mvdeck squeezelite
 systemctl restart squeezelite mvpi mvdeck
