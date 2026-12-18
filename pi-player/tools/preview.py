@@ -61,6 +61,19 @@ def main(out: Path) -> None:
     net = [(800 + 700 * math.sin(i / 9) + (2400 if i == 100 else 0), 40 + 30 * math.cos(i / 5)) for i in range(120)]
     render("idle", PanelData(now=now, pc=PC, weather="-4 °C, cloudy", wx=WX, net=net), fonts, (1920, 480),
            "HACKINTOSH").save(out / "idle.png")
+    import random
+    rnd = random.Random(2)
+    hist = []
+    for i in range(120):
+        cores = tuple(max(0, min(100, 10 + 25 * math.sin(i / 7 + k) + rnd.random() * 20)) for k in range(16))
+        hist.append((sum(cores) / 16, cores))
+    pc2 = dict(PC, freq=3600, swap=1.4, procs=456, boot="2026-12-17T11:57:01+00:00",
+               top_ram=[{"name": "vmmemWSL", "mem_mb": 1565}, {"name": "explorer.exe", "mem_mb": 597},
+                        {"name": "MsMpEng.exe", "mem_mb": 540}, {"name": "Dropbox.exe", "mem_mb": 538},
+                        {"name": "claude.exe", "mem_mb": 493}],
+               disks=[dict(d, total=round(d["free"] / (1 - d["used"] / 100), 1)) for d in PC["disks"]])
+    render("idle", PanelData(now=now, pc=pc2, cpu_hist=hist, page=1), fonts, (1920, 480),
+           "HACKINTOSH").save(out / "idle-pc.png")
     screen = Image.new("RGB", (1920, 462), (0, 0, 0))
     vid = Image.new("RGB", (820, 462), (60, 60, 60))
     ImageDraw.Draw(vid).text((410, 231), "music video (820x462)", fill=(200, 200, 200), anchor="mm",

@@ -69,6 +69,8 @@ class PanelData:
     weather: str = ""
     wx: dict | None = None          # weather details for the gadget layout (ha.weather_info)
     net: list = field(default_factory=list)   # recent (down, up) kB/s, oldest first
+    cpu_hist: list = field(default_factory=list)   # recent (cpu %, (core %, ...)), oldest first
+    page: int = 0                   # idle layout: 0 clock/weather/calendar, 1 PC details
 
 
 def fmt_time(s: float | None) -> str:
@@ -256,6 +258,10 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
     w, h = size
     img = Image.new("RGB", size, (6, 8, 12))
     p = Painter(img, fonts)
+    if data.page == 1 and data.pc:
+        g.pc_page(p, data, pc_name, w, h)
+        toast(p, data, w)
+        return img
     cs = min(300, h - 190)
     g.analog_clock(img, data.now, 200, 22 + cs // 2, cs)
     g.big_date(p, data.now, 200, 22 + cs + 14)

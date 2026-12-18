@@ -95,7 +95,9 @@ def _num(st: dict | None) -> float | None:
 # PC Monitor's sensors. Home Assistant names entities after the sensor's display name, so a sensor can
 # be "..._download" rather than "..._net_down": every spelling is tried, the first one found wins.
 PC_KEYS = {"cpu": ("cpu",), "ram": ("ram",), "net_down": ("net_down", "download"),
-           "net_up": ("net_up", "upload"), "top_cpu": ("top_cpu", "top_process_cpu")}
+           "net_up": ("net_up", "upload"), "top_cpu": ("top_cpu", "top_process_cpu"),
+           "top_ram": ("top_ram", "top_process_ram"), "freq": ("cpu_freq", "cpu_frequency"), "swap": ("swap",),
+           "procs": ("processes",), "boot": ("last_boot",)}
 
 
 def pc_disk_ids(all_ids, prefix: str, disks: list[str]) -> dict[str, str]:
@@ -137,6 +139,9 @@ def pc_from_states(st: dict[str, dict | None], prefix: str, disks: list[str],
         "ram": _num(ram), "ram_used": ra.get("used_gb"), "ram_total": ra.get("total_gb"),
         "down": _num(_pick(st, prefix, "net_down")), "up": _num(_pick(st, prefix, "net_up")),
         "top_cpu": ((_pick(st, prefix, "top_cpu") or {}).get("attributes") or {}).get("processes") or [],
+        "top_ram": ((_pick(st, prefix, "top_ram") or {}).get("attributes") or {}).get("processes") or [],
+        "freq": _num(_pick(st, prefix, "freq")), "swap": _num(_pick(st, prefix, "swap")),
+        "procs": _num(_pick(st, prefix, "procs")), "boot": (_pick(st, prefix, "boot") or {}).get("state"),
         "disks": [],
     }
     for d in disks:
@@ -145,7 +150,8 @@ def pc_from_states(st: dict[str, dict | None], prefix: str, disks: list[str],
             continue
         a = s.get("attributes") or {}
         out["disks"].append({"mount": a.get("mount") or f"{d.upper()}:", "label": a.get("label") or "",
-                             "used": _num(s), "free": a.get("free_gb")})
+                             "used": _num(s), "free": a.get("free_gb"),
+                             "total": a.get("total_gb")})
     return out
 
 

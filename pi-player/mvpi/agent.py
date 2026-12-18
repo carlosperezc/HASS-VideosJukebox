@@ -77,6 +77,7 @@ class Config:
     music_player: str = ""          # media_player.<this Pi's Music Assistant player>
     weather: str = ""               # weather.<entity>, optional
     pc_name: str = "HACKINTOSH"
+    idle_page_s: int = 20           # with nothing playing, alternate the clock/weather page and the PC page (0: no PC page)
     pc_prefix: str = "sensor.hackintosh_"
     pc_disks: list[str] = field(default_factory=lambda: ["c", "d", "f", "i", "j"])
     font: str = ""
@@ -105,6 +106,7 @@ class Agent:
         self._disk_ids: dict[str, str] = {}
         self.net: collections.deque = collections.deque(maxlen=120)   # 10 min at 5 s
         self.wx: dict | None = None
+        self.cpu_hist: collections.deque = collections.deque(maxlen=120)
         self._fc: dict = {}
         self._fc_at = -1e9
         self._disk_ids_at = -1e9
@@ -232,7 +234,14 @@ class Agent:
             video = {**m, "position": float(m.get("start") or 0) + await self.position()}
         toast = self.toast if time.monotonic() < self.toast_until else None
         return PanelData(now=datetime.now(), pc=self.pc, video=video, music=self.music, toast=toast,
-                         weather=self.weather, wx=self.wx, net=list(self.net))
+                         weather=self.weather, wx=self.wx, net=list(self.net),
+                         cpu_hist=list(self.cpu_hist), page=self.idle_page())
+
+    def idle_page(self) -> int:
+        """0: clock, weather, calendar. 1: the PC page, every other idle_page_s seconds while the PC is on."""
+        if not self.pc or self.cfg.idle_page_s <= 0:
+            return 0
+        return int(time.monotonic() // self.cfg.idle_page_s) % 2
 
     async def draw_panel(self) -> None:
         if not self.mpv.ready.is_set():
@@ -243,7 +252,7 @@ class Agent:
             k: v for k, v in data.video.items() if k != "position"}),
             int((data.video or {}).get("position") or 0), repr(data.music and {
                 k: (int(v) if k == "position" and v else v) for k, v in data.music.items() if k != "cover"}),
-            data.toast, data.weather, repr(data.wx), self.mode == "idle" and tuple(data.net[-2:]))
+            data.toast, data.weather, repr(data.wx), self.mode == "idle" and (tuple(data.net[-2:]), data.page))
         if key == self._shown:
             return
         img = await asyncio.to_thread(render, self.mode, data, self.fonts, (w, h), self.cfg.pc_name)
@@ -322,6 +331,7 @@ class Agent:
         st = await self.ha.states(ids)
         self.pc = hamod.pc_from_states(st, self.cfg.pc_prefix, disks, self._disk_ids)
         self.net.append((self.pc.get("down"), self.pc.get("up")) if self.pc else (None, None))
+        self.cpu_hist.append((self.pc.get("cpu"), tuple(self.pc.get("cores") or ())) if self.pc else (None, ()))
         self.weather = hamod.weather_text(st.get(self.cfg.weather)) if self.cfg.weather else ""
         if self.cfg.weather and time.monotonic() - self._fc_at > 1800:
             self._fc_at = time.monotonic()           # today's high / low / rain chance, every 30 min

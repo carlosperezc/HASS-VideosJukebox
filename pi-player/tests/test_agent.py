@@ -273,6 +273,9 @@ def test_gadget_idle_layout_draws_with_and_without_data():
     pc = {"cpu": 12, "ram": 40, "ram_used": 25.6, "ram_total": 64, "down": 900, "up": 20,
           "disks": [{"mount": "C:", "label": "WINDOWS", "used": 70, "free": 280}]}
     for data in (PanelData(now=datetime(2026, 12, 17, 20, 41), pc=pc, wx=wx, net=[(1, 2), (500, 30), (None, None)]),
+                 PanelData(now=datetime(2026, 12, 17, 20, 41), pc=dict(pc, cores=[5, 90], top_ram=[{"name": "a", "mem_mb": 2048}],
+                                                                         boot="2026-12-17T11:57:01+00:00"),
+                           cpu_hist=[(10, (5, 15)), (None, ()), (50, (40, 60))], page=1),
                  PanelData(now=datetime(2026, 2, 1, 0, 0))):
         img = render("idle", data, Fonts(), (1920, 480), "HACKINTOSH")
         assert img.size == (1920, 480)

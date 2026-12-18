@@ -335,3 +335,120 @@ def pc_meter(p: Painter, pc: dict | None, hist: list, name: str, x, y, w, h) -> 
         p.text((x, dy + i * 27), label, 20, col, width=w * 0.55)
         free = dk.get("free")
         p.text((x + w, dy + i * 27), ("%s GB free · %s%%" % (_n(free), _n(dk.get("used")))), 20, col, anchor="ra")
+
+
+# ---------------------------------------------------------------- PC page
+def _gb(v) -> str:
+    if not isinstance(v, (int, float)):
+        return "–"
+    return "%.2f TB" % (v / 1024) if v >= 1024 else "%.1f GB" % v
+
+
+def _mem(mb) -> str:
+    return "%.2f GB" % (mb / 1024) if (mb or 0) >= 1024 else "%d MB" % (mb or 0)
+
+
+def _uptime(iso) -> str:
+    try:
+        boot = datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return ""
+    secs = (datetime.now(timezone.utc) - boot).total_seconds()
+    d, h, m = int(secs // 86400), int(secs % 86400 // 3600), int(secs % 3600 // 60)
+    return ("Up %dd %dh" % (d, h)) if d else ("Up %dh %02dm" % (h, m))
+
+
+def cpu_graph(p: Painter, hist: list, x, y, w, h) -> None:
+    """Each core as a thin rainbow line, total CPU as a filled white-edged area."""
+    p.d.rectangle((x, y, x + w, y + h), fill=(14, 16, 22), outline=(52, 58, 70))
+    for k in range(1, 4):
+        p.d.line((x + 1, y + h * k / 4, x + w - 1, y + h * k / 4), fill=(30, 34, 44))
+    for k in range(1, 10):
+        p.d.line((x + w * k / 10, y + 1, x + w * k / 10, y + h - 1), fill=(30, 34, 44))
+    vals = [(c, cores) for c, cores in hist if c is not None]
+    n = len(vals)
+    if n < 2:
+        return
+
+    def pt(i, v):
+        return x + 1 + (w - 2) * i / (n - 1), y + h - 2 - (h - 4) * max(0, min(100, v or 0)) / 100
+    ncores = max(len(cr) for _, cr in vals)
+    for k in range(ncores):
+        p.d.line([pt(i, cr[k] if k < len(cr) else 0) for i, (_, cr) in enumerate(vals)],
+                 fill=tuple(int(v * 0.75) for v in RAINBOW[k % len(RAINBOW)]), width=1)
+    tot = [pt(i, c) for i, (c, _) in enumerate(vals)]
+    p.d.line(tot, fill=(255, 255, 255), width=3)
+
+
+def pc_page(p: Painter, data, name: str, w: int, h: int) -> None:
+    pc = data.pc or {}
+    # --- CPU and its cores
+    x, y = 30, 20
+    cpu = pc.get("cpu")
+    p.text((x, y), "CPU Usage", 34, TEXT, bold=True)
+    p.text((x + 520, y - 2), _n(cpu) + "%", 40, level(cpu), bold=True, anchor="ra")
+    sub = " · ".join(v for v in (name, ("Clock: %s MHz" % _n(pc.get("freq"))) if pc.get("freq") else "",
+                                 _uptime(pc.get("boot"))) if v)
+    p.text((x, y + 46), sub, 20, RAINBOW[0], width=520)
+    cores = pc.get("cores") or []
+    per_col = (len(cores) + 1) // 2 or 1
+    top = y + 84
+    rh = min(44, (h - top - 10) / per_col)
+    for i, c in enumerate(cores):
+        cx = x + (i // per_col) * 270
+        cy = top + (i % per_col) * rh
+        col = RAINBOW[i % len(RAINBOW)]
+        p.text((cx, cy), "Core %d" % (i + 1), 19, col)
+        p.text((cx + 250, cy), "%d%%" % round(c or 0), 19, col, anchor="ra")
+        p.bar(cx, cy + 25, 250, 8, (c or 0) / 100, col, track=TRACK)
+    # --- memory and the CPU graph
+    x = 600
+    ram_used, ram_total = pc.get("ram_used"), pc.get("ram_total")
+    p.text((x, y), "Memory", 30, TEXT, bold=True)
+    for k, head in enumerate(("Used", "Free", "Total")):
+        p.text((x + 150 + k * 125, y + 50), head, 20, GREY, bold=True, anchor="ma")
+    free = (ram_total - ram_used) if ram_used is not None and ram_total else None
+    p.text((x, y + 82), "RAM", 22, RAINBOW[5], bold=True)
+    for k, v in enumerate((ram_used, free, ram_total)):
+        p.text((x + 150 + k * 125, y + 82), _gb(v), 22, RAINBOW[5], anchor="ma")
+    p.bar(x, y + 116, 440, 10, (pc.get("ram") or 0) / 100, level(pc.get("ram")), track=TRACK)
+    p.text((x, y + 136), "Swap", 22, RAINBOW[1], bold=True)
+    p.text((x + 440, y + 136), "%s%%" % _n(pc.get("swap")), 22, RAINBOW[1], anchor="ra")
+    p.bar(x, y + 168, 440, 10, (pc.get("swap") or 0) / 100, RAINBOW[1], track=TRACK)
+    p.text((x, y + 196), "CPU history" + ("  ·  %s processes" % _n(pc.get("procs")) if pc.get("procs") else ""),
+           19, GREY)
+    cpu_graph(p, data.cpu_hist, x, y + 226, 440, h - y - 226 - 20)
+    # --- top processes
+    x = 1080
+    p.d.rounded_rectangle((x, 14, x + 380, h - 14), 18, fill=(40, 42, 48))
+    p.text((x + 190, 26), "TOP PROCESSES", 26, TEXT, bold=True, anchor="ma")
+    ty = 72
+    for head, rows, fmt in (("By CPU usage", pc.get("top_cpu") or [], lambda r: "%.1f%%" % (r.get("cpu") or 0)),
+                            ("By RAM usage", pc.get("top_ram") or [], lambda r: _mem(r.get("mem_mb")))):
+        p.text((x + 22, ty), head, 21, LIME, bold=True)
+        ty += 32
+        for i, r in enumerate(rows[:5]):
+            nm = str(r.get("name", "?")).removesuffix(".exe")
+            p.text((x + 22, ty), fmt(r), 20, RAINBOW[(i + 1) % len(RAINBOW)])
+            p.text((x + 120, ty), nm, 20, TEXT, width=240)
+            ty += 28
+        ty += 12
+    # --- drives
+    x, dw = 1490, w - 1490 - 28
+    disks = pc.get("disks") or []
+    used = [dk for dk in disks if isinstance(dk.get("total"), (int, float)) and isinstance(dk.get("free"), (int, float))]
+    tot = sum(dk["total"] for dk in used)
+    p.text((x, y), "Drives", 30, TEXT, bold=True)
+    if tot:
+        p.text((x + dw, y), "%.0f%%" % (100 * (1 - sum(dk["free"] for dk in used) / tot)), 30, TEXT, bold=True,
+               anchor="ra")
+    rh = (h - 70 - 10) / max(1, len(disks))
+    for i, dk in enumerate(disks):
+        dy = 66 + i * rh
+        col = RAINBOW[(i + 3) % len(RAINBOW)]
+        p.text((x, dy), ("%s %s" % (dk.get("mount", ""), dk.get("label", ""))).strip(), 21, col, bold=True,
+               width=dw - 70)
+        p.text((x + dw, dy), "%s%%" % _n(dk.get("used")), 21, level(dk.get("used")), bold=True, anchor="ra")
+        p.text((x, dy + 28), "Free %s  ·  Total %s" % (_gb(dk.get("free")), _gb(dk.get("total"))), 18, GREY,
+               width=dw)
+        p.bar(x, dy + 54, dw, 8, (dk.get("used") or 0) / 100, col, track=TRACK)
