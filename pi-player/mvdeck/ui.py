@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import math
+from functools import lru_cache
 
 from PIL import Image, ImageDraw
 
@@ -70,7 +71,7 @@ def icon(d: ImageDraw.ImageDraw, name: str, cx: float, cy: float, s: float, colo
         if name == "heart_on":
             d.polygon(pts, fill=color)
         else:
-            d.line(pts + [pts[0]], fill=color, width=w)
+            d.line(pts + [pts[0], pts[1]], fill=color, width=w, joint="curve")
     elif name == "speaker":
         b = s * 0.18
         d.rectangle((cx - s * 0.42, cy - b, cx - s * 0.42 + b * 1.2, cy + b), fill=color)
@@ -115,17 +116,19 @@ def icon(d: ImageDraw.ImageDraw, name: str, cx: float, cy: float, s: float, colo
 # ---------------------------------------------------------------- keys
 # Tile colours: (top, bottom) of a vertical gradient.
 TINTS = {
-    "blue": ((66, 133, 244), (25, 72, 170)),
-    "green": ((52, 199, 89), (18, 122, 52)),
-    "orange": ((255, 159, 10), (201, 92, 0)),
-    "purple": ((175, 82, 222), (102, 38, 160)),
-    "teal": ((48, 196, 200), (12, 118, 130)),
-    "pink": ((255, 79, 130), (190, 24, 78)),
-    "yellow": ((255, 214, 10), (214, 140, 0)),
-    "red": ((255, 69, 58), (170, 22, 22)),
-    "indigo": ((94, 92, 230), (52, 44, 158)),
-    "slate": ((58, 66, 80), (32, 38, 48)),       # off / neutral
-    "grey": ((44, 48, 54), (30, 32, 36)),        # unavailable
+    "purple": ((140, 92, 236), (98, 56, 196)),
+    "violet": ((118, 96, 214), (84, 66, 178)),
+    "pink": ((240, 70, 160), (184, 26, 116)),
+    "magenta": ((214, 72, 214), (150, 40, 176)),
+    "blue": ((40, 160, 240), (22, 104, 206)),
+    "teal": ((32, 200, 200), (14, 128, 160)),
+    "green": ((52, 206, 120), (16, 140, 84)),
+    "yellow": ((255, 200, 40), (236, 130, 20)),
+    "orange": ((255, 140, 50), (226, 76, 40)),
+    "red": ((255, 72, 90), (190, 24, 60)),
+    "indigo": ((96, 98, 236), (60, 52, 180)),
+    "slate": ((48, 50, 64), (28, 28, 38)),        # off / neutral
+    "grey": ((36, 38, 44), (24, 25, 30)),         # unavailable
 }
 
 
@@ -136,29 +139,26 @@ def _rgb(c) -> tuple[int, int, int]:
 
 
 def tile(tint="slate") -> Image.Image:
-    """A key background: rounded gradient tile with a soft top highlight. tint: a TINTS name,
-    a "#rrggbb" colour, or a (top, bottom) pair."""
+    return _tile(tint if isinstance(tint, str) else tuple(map(tuple, tint))).copy()
+
+
+@lru_cache(maxsize=32)
+def _tile(tint) -> Image.Image:
+    """A key background filling the whole key (the deck's bezel rounds it): a diagonal gradient.
+    tint: a TINTS name, a "#rrggbb" colour, or a (top, bottom) pair."""
     if isinstance(tint, str) and tint in TINTS:
         top, bot = TINTS[tint]
     elif isinstance(tint, str):
         base = _rgb(tint)
-        top, bot = base, tuple(int(v * 0.55) for v in base)
+        top, bot = base, tuple(int(v * 0.7) for v in base)
     else:
         top, bot = tint
-    grad = Image.new("RGB", (KEY, KEY))
-    gd = ImageDraw.Draw(grad)
+    img = Image.new("RGB", (KEY, KEY))
+    px = img.load()
     for y in range(KEY):
-        t = y / (KEY - 1)
-        gd.line((0, y, KEY, y), fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bot)))
-    hl = Image.new("L", (KEY, KEY), 0)               # soft gloss fading down from the top
-    hd = ImageDraw.Draw(hl)
-    for y in range(int(KEY * 0.5)):
-        hd.line((0, y, KEY, y), fill=int(40 * (1 - y / (KEY * 0.5)) ** 1.6))
-    grad = Image.composite(Image.new("RGB", (KEY, KEY), (255, 255, 255)), grad, hl)
-    mask = Image.new("L", (KEY, KEY), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((3, 3, KEY - 4, KEY - 4), 18, fill=255)
-    img = Image.new("RGB", (KEY, KEY), BG)
-    img.paste(grad, (0, 0), mask)
+        for x in range(KEY):
+            t = (x + y) / (2 * (KEY - 1))
+            px[x, y] = tuple(int(a + (b - a) * t) for a, b in zip(top, bot))
     return img
 
 
@@ -166,7 +166,7 @@ def _shadowed(img: Image.Image, draw_fn) -> None:
     """Draw with a faint dark offset copy first, so white icons stand out on bright tiles."""
     sh = Image.new("L", img.size, 0)
     draw_fn(ImageDraw.Draw(sh), 255, 2)
-    img.paste((0, 0, 0), None, sh.point(lambda v: int(v * 0.35)))
+    img.paste((0, 0, 0), None, sh.point(lambda v: int(v * 0.25)))
     draw_fn(ImageDraw.Draw(img), None, 0)
 
 
@@ -257,6 +257,42 @@ def key_blank() -> Image.Image:
 
 
 # ---------------------------------------------------------------- touch strip
+# Pink -> purple -> blue, as on Elgato's own strip.
+STRIP_STOPS = ((0, (196, 44, 150)), (0.5, (112, 62, 206)), (1, (54, 104, 214)))
+SOFT = (246, 236, 255)          # secondary text
+FAINT = (222, 206, 244)         # hints
+BAR_TRACK = (58, 30, 96)
+SEP = (190, 160, 230)
+_STRIP_BG = None
+
+
+def strip_bg() -> Image.Image:
+    global _STRIP_BG
+    if _STRIP_BG is None:
+        w, h = STRIP
+        row = Image.new("RGB", (w, 1))
+        for x in range(w):
+            t = x / (w - 1)
+            for (t0, c0), (t1, c1) in zip(STRIP_STOPS, STRIP_STOPS[1:]):
+                if t0 <= t <= t1:
+                    k = (t - t0) / (t1 - t0)
+                    row.putpixel((x, 0), tuple(int(a + (b - a) * k) for a, b in zip(c0, c1)))
+                    break
+        img = row.resize(STRIP)
+        shade = Image.new("L", STRIP)               # a little darker towards the bottom
+        ImageDraw.Draw(shade)
+        for y in range(h):
+            ImageDraw.Draw(shade).line((0, y, w, y), fill=int(60 * y / (h - 1)))
+        img.paste((10, 4, 30), None, shade)
+        _STRIP_BG = img
+    return _STRIP_BG.copy()
+
+
+def sbar(p: Painter, x, y, w, h, frac, on=True):
+    """A white slider on the strip."""
+    p.bar(x, y, w, h, frac, color=(255, 255, 255) if on else FAINT, track=BAR_TRACK)
+
+
 def strip(fonts: Fonts, s: dict) -> Image.Image:
     """s: speaker, state, title, artist, pos, dur, volume, muted, zones overrides:
          over1 {"label","value","frac"} shown in zone 1 while turning the volume dial
@@ -264,7 +300,7 @@ def strip(fonts: Fonts, s: dict) -> Image.Image:
          queue {"label","title","sub"}   zone 3
          lists {"label","title","sub"}   zone 4
          msg   a line that replaces the whole strip for a few seconds"""
-    img = Image.new("RGB", STRIP, BG)
+    img = strip_bg()
     p = Painter(img, fonts)
     d = p.d
     if s.get("msg"):
@@ -276,42 +312,42 @@ def strip(fonts: Fonts, s: dict) -> Image.Image:
         ov = s.get("over%d" % z)
         if ov:
             x = (z - 1) * ZONE
-            d.rounded_rectangle((x + 4, 4, x + ZONE - 4, 96), 12, fill=CARD)
-            p.text((x + 14, 24), ov["label"], 16, GREY, anchor="lm")
+            d.rounded_rectangle((x + 4, 4, x + ZONE - 4, 96), 12, fill=BAR_TRACK)
+            p.text((x + 14, 24), ov["label"], 16, SOFT, anchor="lm")
             p.text((x + ZONE - 14, 24), ov["value"], 22, TEXT, bold=True, anchor="rm")
-            p.bar(x + 14, 58, ZONE - 28, 14, ov.get("frac", 0))
+            sbar(p, x + 14, 58, ZONE - 28, 14, ov.get("frac", 0))
     if not s.get("over1") and not s.get("over2"):
         title = s.get("title")
         if title:
             p.text((12, 22), title, 24, TEXT, bold=True, anchor="lm", width=376)
-            p.text((12, 50), s.get("artist") or "", 18, GREY, anchor="lm", width=376)
+            p.text((12, 50), s.get("artist") or "", 18, SOFT, anchor="lm", width=376)
             pos, dur = s.get("pos") or 0, s.get("dur") or 0
-            p.text((12, 82), fmt_time(pos), 15, GREY, anchor="lm")
-            p.bar(62, 76, 266, 10, (pos / dur) if dur else 0)
-            p.text((388, 82), "-" + fmt_time(max(0, dur - pos)) if dur else "", 15, GREY, anchor="rm")
+            p.text((12, 82), fmt_time(pos), 15, SOFT, anchor="lm")
+            sbar(p, 62, 76, 266, 10, (pos / dur) if dur else 0)
+            p.text((388, 82), "-" + fmt_time(max(0, dur - pos)) if dur else "", 15, SOFT, anchor="rm")
         else:
             p.text((12, 34), s.get("speaker") or "No speaker", 24, TEXT, bold=True, anchor="lm", width=376)
-            p.text((12, 66), "Nothing playing", 18, GREY, anchor="lm")
+            p.text((12, 66), "Nothing playing", 18, SOFT, anchor="lm")
     elif not s.get("over1"):
         p.text((12, 34), s.get("title") or "", 20, TEXT, bold=True, anchor="lm", width=176)
-        p.text((12, 64), "Vol %s%s" % (s.get("volume", "?"), " (muted)" if s.get("muted") else ""), 16, GREY,
+        p.text((12, 64), "Vol %s%s" % (s.get("volume", "?"), " (muted)" if s.get("muted") else ""), 16, SOFT,
                anchor="lm")
     elif not s.get("over2"):
         p.text((212, 34), s.get("title") or "", 20, TEXT, bold=True, anchor="lm", width=176)
-        p.text((212, 64), fmt_time(s.get("pos")) + " / " + fmt_time(s.get("dur")), 16, GREY, anchor="lm")
+        p.text((212, 64), fmt_time(s.get("pos")) + " / " + fmt_time(s.get("dur")), 16, SOFT, anchor="lm")
 
     # zones 3 and 4: queue and playlists
     for z, key in ((3, "queue"), (4, "lists")):
         x = (z - 1) * ZONE
         zz = s.get(key) or {}
-        d.line((x, 12, x, 88), fill=TRACK, width=2)
-        p.text((x + 12, 18), zz.get("label", ""), 14, ACCENT if zz.get("active") else DIM, anchor="lm", width=ZONE - 20)
+        d.line((x, 12, x, 88), fill=SEP, width=1)
+        p.text((x + 12, 18), zz.get("label", ""), 14, (255, 255, 255) if zz.get("active") else FAINT, anchor="lm", width=ZONE - 20)
         p.text((x + 12, 48), zz.get("title", ""), 19, TEXT, bold=True, anchor="lm", width=ZONE - 20)
-        p.text((x + 12, 76), zz.get("sub", ""), 15, GREY, anchor="lm", width=ZONE - 20)
+        p.text((x + 12, 76), zz.get("sub", ""), 15, SOFT, anchor="lm", width=ZONE - 20)
     return img
 
 
 def speaker_off_strip(fonts: Fonts, text: str) -> Image.Image:
-    img = Image.new("RGB", STRIP, BG)
-    Painter(img, fonts).text((400, 50), text, 26, RED, bold=True, anchor="mm", width=760)
+    img = strip_bg()
+    Painter(img, fonts).text((400, 50), text, 26, TEXT, bold=True, anchor="mm", width=760)
     return img

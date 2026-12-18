@@ -29,7 +29,7 @@ RED = (255, 92, 122)
 # Barlow, as on the LCD screens since 2026-12-15 (X:\LCD_Display: every "roboto*" font name draws Barlow).
 # Not packaged in Debian: Barlow-Regular.ttf / Barlow-Bold.ttf (SIL OFL) go in /usr/local/share/fonts/barlow.
 # Then Roboto (fonts-roboto-unhinted), then DejaVu.
-FONT_DIRS = ["/usr/local/share/fonts/barlow", "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF",
+FONT_DIRS = ["/usr/local/share/fonts/barlow", os.path.join(os.path.dirname(__file__), "..", "fonts"), "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF",
              "/usr/share/fonts/truetype/roboto/unhinted",
              "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/TTF", "C:/Windows/Fonts",
              os.path.expanduser("~/AppData/Local/Microsoft/Windows/Fonts")]

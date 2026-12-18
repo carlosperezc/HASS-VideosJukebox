@@ -91,13 +91,13 @@ class HaPage:
         return None
 
     def strip(self, page_hint: str = "") -> Image.Image:
-        img = Image.new("RGB", ui.STRIP, BG)
+        img = ui.strip_bg()
         p = Painter(img, self.fonts)
         if self.msg and self.msg[1] > time.time():
             p.text((400, 50), self.msg[0], 28, TEXT, bold=True, anchor="mm", width=760)
             return img
         p.text((400, 38), self.name, 30, TEXT, bold=True, anchor="mm", width=760)
-        p.text((400, 74), page_hint, 15, DIM, anchor="mm", width=760)
+        p.text((400, 74), page_hint, 15, ui.FAINT, anchor="mm", width=760)
         return img
 
     def _sub(self, ent: str, ok: bool, state: str | None) -> str:
@@ -277,15 +277,15 @@ class PcPage(HaPage):
     # ---------------------------------------------------------------- drawing
     def strip(self, page_hint: str = "") -> Image.Image:
         f = self.fonts
-        img = Image.new("RGB", ui.STRIP, BG)
+        img = ui.strip_bg()
         p = Painter(img, f)
         now = time.time()
         if self.msg and self.msg[1] > now:
             p.text((400, 50), self.msg[0], 28, TEXT, bold=True, anchor="mm", width=760)
             return img
         if not self.pc_online():
-            p.text((400, 40), "PC is off", 26, DIM, bold=True, anchor="mm")
-            p.text((400, 72), page_hint, 15, DIM, anchor="mm")
+            p.text((400, 40), "PC is off", 26, TEXT, bold=True, anchor="mm")
+            p.text((400, 72), page_hint, 15, ui.FAINT, anchor="mm")
             return img
         st = self.states.get(self.e_title) or {}
         a = st.get("attributes") or {}
@@ -301,18 +301,18 @@ class PcPage(HaPage):
         playing = a.get("state") == "playing"
         if a.get("title"):
             p.text((x, 22), a.get("title"), 23, TEXT, bold=True, anchor="lm", width=440)
-            p.text((x, 50), " — ".join(v for v in (a.get("artist"), a.get("album")) if v), 17, GREY,
+            p.text((x, 50), " — ".join(v for v in (a.get("artist"), a.get("album")) if v), 17, ui.SOFT,
                    anchor="lm", width=440)
             dur = float(a.get("duration") or 0)
             pos = float(a.get("position") or 0)
             if playing and a.get("position_at"):
                 pos = min(dur or pos, pos + max(0, now - float(a["position_at"])))
-            p.text((x, 82), fmt_time(pos), 15, GREY, anchor="lm")
-            p.bar(x + 50, 76, 300, 10, pos / dur if dur else 0, color=ACCENT if playing else DIM)
-            p.text((x + 410, 82), "-" + fmt_time(max(0, dur - pos)) if dur else "", 15, GREY, anchor="rm")
+            p.text((x, 82), fmt_time(pos), 15, ui.SOFT, anchor="lm")
+            ui.sbar(p, x + 50, 76, 300, 10, pos / dur if dur else 0, on=playing)
+            p.text((x + 410, 82), "-" + fmt_time(max(0, dur - pos)) if dur else "", 15, ui.SOFT, anchor="rm")
         else:
-            p.text((x, 36), "Nothing playing on the PC", 22, GREY, bold=True, anchor="lm")
-            p.text((x, 68), page_hint, 15, DIM, anchor="lm")
+            p.text((x, 36), "Nothing playing on the PC", 22, ui.SOFT, bold=True, anchor="lm")
+            p.text((x, 68), page_hint, 15, ui.FAINT, anchor="lm")
         # volume (right)
         vol = self.vol_target if self.vol_target is not None and now - self.vol_at < 3 else None
         if vol is None:
@@ -322,11 +322,11 @@ class PcPage(HaPage):
             except (TypeError, ValueError):
                 vol = None
         muted = self._state(self.e_mute) == "on"
-        p.d.line((600, 12, 600, 88), fill=CARD, width=2)
-        p.text((612, 24), "PC volume" + ("  (muted)" if muted else ""), 15, AMBER if muted else GREY, anchor="lm")
+        p.d.line((600, 12, 600, 88), fill=ui.SEP, width=1)
+        p.text((612, 24), "PC volume" + ("  (muted)" if muted else ""), 15, (255, 214, 120) if muted else ui.SOFT, anchor="lm")
         p.text((788, 24), "%s%%" % vol if vol is not None else "–", 20, TEXT, bold=True, anchor="rm")
-        p.bar(612, 52, 176, 12, (vol or 0) / 100, color=DIM if muted else ACCENT)
-        p.text((612, 82), "tap: prev · play · next", 13, DIM, anchor="lm")
+        ui.sbar(p, 612, 52, 176, 12, (vol or 0) / 100, on=not muted)
+        p.text((612, 82), "tap: prev · play · next", 13, ui.FAINT, anchor="lm")
         return img
 
 
@@ -334,7 +334,7 @@ def key_label(fonts: Fonts, label: str, sub: str, on: bool, dim: bool, icon: str
     """A text key; `on` lights it amber (a light or switch that is on); `dim` greys it out."""
     if icon:
         try:
-            img = Image.new("RGB", (ui.KEY, ui.KEY), BG)
+            img = ui.tile("grey" if dim else "slate")
             pic = Image.open(icon).convert("RGBA")
             pic.thumbnail((ui.KEY - 30, ui.KEY - 40))
             img.paste(pic, ((ui.KEY - pic.width) // 2, 10), pic)

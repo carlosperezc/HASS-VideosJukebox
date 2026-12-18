@@ -528,7 +528,7 @@ class Controller:
                 on = p.get("player_id") == self.pid
                 state = {"playing": "playing", "paused": "paused"}.get(p.get("state") or "", "")
                 out.append(ui.key_text(f, p["_name"], "selected" if on else state, on=on,
-                                       tint="orange" if on else "slate"))
+                                       tint="blue" if on else "slate"))
             while len(out) < (6 if more else 7):
                 out.append(ui.key_blank())
             if more:
@@ -541,11 +541,11 @@ class Controller:
         fav = self._is_fav(self._media())
         return [
             ui.key_cover(f, self.cover, playing or not self.q.get("current_item")),
-            ui.key_icon(f, "prev", tint="blue", off_tint=None),
-            ui.key_icon(f, "pause" if playing else "play", tint="green", off_tint=None),
-            ui.key_icon(f, "next", tint="blue", off_tint=None),
-            ui.key_text(f, self.pl.get("_name") or "No speaker", "speaker", dim=not self.pl, tint="orange"),
-            ui.key_icon(f, "shuffle", "Shuffle", on=bool(self.q.get("shuffle_enabled")), tint="purple"),
+            ui.key_icon(f, "prev", tint="purple", off_tint=None),
+            ui.key_icon(f, "pause" if playing else "play", tint="pink", off_tint=None),
+            ui.key_icon(f, "next", tint="purple", off_tint=None),
+            ui.key_text(f, self.pl.get("_name") or "No speaker", "speaker", dim=not self.pl, tint="blue"),
+            ui.key_icon(f, "shuffle", "Shuffle", on=bool(self.q.get("shuffle_enabled")), tint="violet"),
             ui.key_icon(f, "repeat1" if rep == "one" else "repeat", {"off": "Repeat", "all": "All", "one": "One"}
                         .get(rep, "Repeat"), on=rep != "off", tint="teal"),
             ui.key_icon(f, "heart_on" if fav else "heart", "Liked" if fav else "Like", on=fav, tint="pink"),
