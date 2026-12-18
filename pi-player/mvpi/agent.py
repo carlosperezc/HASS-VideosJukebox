@@ -59,6 +59,7 @@ class Config:
     width: int = 1920
     height: int = 462
     video_width: int = 820          # left part of the screen used by videos (16:9 at full height)
+    video_stretch: bool = False     # fill the whole video area, ignoring the video's proportions
     rotate: int = 0                 # 90/180/270: turn everything clockwise (a portrait panel mounted sideways)
     mpv_args: list[str] = field(default_factory=lambda: [
         "mpv", "--vo=gpu", "--gpu-context=drm", "--hwdec=v4l2m2m-copy,auto-safe", "--fullscreen",
@@ -202,6 +203,7 @@ class Agent:
         right = (self.cfg.width - self.cfg.video_width) / self.cfg.width if mode == "video" else 0.0
         with contextlib.suppress(MpvError):
             await self.mpv.set("video-rotate", self.cfg.rotate % 360)
+            await self.mpv.set("keepaspect", not self.cfg.video_stretch)
             for side in ("left", "right", "top", "bottom"):   # the screen's right edge, after rotation
                 await self.mpv.set("video-margin-ratio-" + side, round(right, 4) if side == margin_side(self.cfg.rotate) else 0.0)
         self._shown = None
