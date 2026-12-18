@@ -68,7 +68,7 @@ class Config:
         "--keep-open=no", "--msg-level=all=warn"])
     mpv_socket: str = "/run/mvpi/mpv.sock"
     mpv_max_mb: int = 400           # restart mpv above this much memory (the Pi 2 has 920 MB and freezes when it swaps)
-    shm_dir: str = "/dev/shm"
+    shm_dir: str = "/run/mvpi"       # not /dev/shm: logind empties that when the user's last SSH session ends
     ha_url: str = "http://homeassistant.local:8123"
     ha_poll_s: float = 5
     ha_verify_ssl: bool = True      # false: HTTPS without checking the certificate (incomplete chain)
