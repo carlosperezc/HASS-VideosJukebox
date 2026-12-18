@@ -6,9 +6,10 @@ port: 8090                          # HTTP + websocket API the jukebox uses
 jukebox_url: http://jukebox.local:8199   # the jukebox's CAPTION_URL (registration)
 
 screen:
-  width: 1920
-  height: 462
-  video_width: 820                  # left part used by videos (16:9 at full height); the rest is the info panel
+  width: 1920                       # the layout, landscape
+  height: 480
+  video_width: 853                  # left part used by videos (16:9 at full height); the rest is the info panel
+  rotate: 90                        # the bar screen is a 480x1920 portrait panel mounted sideways: 90 or 270
 
 home_assistant:
   url: https://homeassistant.local:8123

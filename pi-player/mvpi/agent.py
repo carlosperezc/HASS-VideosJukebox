@@ -32,6 +32,25 @@ log = logging.getLogger("mvpi")
 PANEL, CAPTION = 0, 1          # mpv overlay ids
 
 
+def margin_side(rotate: int) -> str:
+    """Which side of the real screen the landscape layout's right edge ends up on."""
+    return {90: "bottom", 180: "left", 270: "top"}.get(rotate % 360, "right")
+
+
+def rotate_box(img: Image.Image, x: int, y: int, W: int, H: int, rotate: int) -> tuple[Image.Image, int, int]:
+    """A picture placed at (x, y) on the W x H landscape layout, turned `rotate` degrees clockwise:
+    the picture and its place on the real screen."""
+    r = rotate % 360
+    w, h = img.size
+    if r == 90:
+        return img.transpose(Image.Transpose.ROTATE_270), H - (y + h), x
+    if r == 180:
+        return img.transpose(Image.Transpose.ROTATE_180), W - (x + w), H - (y + h)
+    if r == 270:
+        return img.transpose(Image.Transpose.ROTATE_90), y, W - (x + w)
+    return img, x, y
+
+
 @dataclass
 class Config:
     name: str = "Bar screen"
@@ -40,6 +59,7 @@ class Config:
     width: int = 1920
     height: int = 462
     video_width: int = 820          # left part of the screen used by videos (16:9 at full height)
+    rotate: int = 0                 # 90/180/270: turn everything clockwise (a portrait panel mounted sideways)
     mpv_args: list[str] = field(default_factory=lambda: [
         "mpv", "--vo=gpu", "--gpu-context=drm", "--hwdec=v4l2m2m-copy,auto-safe", "--fullscreen",
         "--no-osc", "--osd-level=0", "--no-input-default-bindings", "--input-vo-keyboard=no",
@@ -178,7 +198,9 @@ class Agent:
         self.mode = mode
         right = (self.cfg.width - self.cfg.video_width) / self.cfg.width if mode == "video" else 0.0
         with contextlib.suppress(MpvError):
-            await self.mpv.set("video-margin-ratio-right", round(right, 4))
+            await self.mpv.set("video-rotate", self.cfg.rotate % 360)
+            for side in ("left", "right", "top", "bottom"):   # the screen's right edge, after rotation
+                await self.mpv.set("video-margin-ratio-" + side, round(right, 4) if side == margin_side(self.cfg.rotate) else 0.0)
         self._shown = None
         await self.draw_panel()
 
@@ -214,7 +236,9 @@ class Agent:
         self._shown = key
 
     async def show_overlay(self, oid: int, img: Image.Image, x: int, y: int) -> None:
-        """Hand mpv a picture to draw over the video (raw BGRA in shared memory)."""
+        """Hand mpv a picture to draw over the video (raw BGRA in shared memory). x, y: in the
+        landscape layout; turned for the real screen when `rotate` is set."""
+        img, x, y = rotate_box(img, x, y, self.cfg.width, self.cfg.height, self.cfg.rotate)
         self._buf ^= 1                               # double buffer: mpv may still read the other one
         path = os.path.join(self.cfg.shm_dir, f"mvpi-{oid}-{self._buf}.bgra")
         raw = await asyncio.to_thread(bgra, img)

@@ -185,3 +185,24 @@ def test_music_and_video_share_audio(tmp_path):
         assert len(calls) == 1                                                       # a seek does not
         await runner.cleanup()
     asyncio.run(run())
+
+
+def test_rotation_maps_the_landscape_layout_onto_a_portrait_screen():
+    from PIL import Image
+    from mvpi.agent import margin_side, rotate_box
+    W, H = 1920, 480
+    img = Image.new("RGB", (100, 40), "red")
+    img.putpixel((0, 0), (0, 255, 0))                     # top-left marker
+    # 90 clockwise: the layout's top-left goes to the screen's top-right
+    out, x, y = rotate_box(img, 0, 0, W, H, 90)
+    assert out.size == (40, 100) and (x, y) == (H - 40, 0)
+    assert out.getpixel((39, 0)) == (0, 255, 0)
+    # a box on the right of the layout ends at the bottom of the screen
+    out, x, y = rotate_box(img, W - 100, H - 40, W, H, 90)
+    assert (x, y) == (0, W - 100) and y + out.height == W
+    out, x, y = rotate_box(img, 0, 0, W, H, 270)
+    assert (x, y) == (0, W - 100) and out.getpixel((0, 99)) == (0, 255, 0)
+    out, x, y = rotate_box(img, 0, 0, W, H, 180)
+    assert (x, y) == (W - 100, H - 40)
+    assert rotate_box(img, 5, 6, W, H, 0)[1:] == (5, 6)
+    assert [margin_side(r) for r in (0, 90, 180, 270)] == ["right", "bottom", "left", "top"]
