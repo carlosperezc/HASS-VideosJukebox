@@ -203,7 +203,10 @@ class Agent:
         right = (self.cfg.width - self.cfg.video_width) / self.cfg.width if mode == "video" else 0.0
         with contextlib.suppress(MpvError):
             await self.mpv.set("video-rotate", self.cfg.rotate % 360)
-            await self.mpv.set("keepaspect", not self.cfg.video_stretch)
+            # Stretch by giving the video the area's shape: keepaspect=no ignores video-rotate and
+            # draws a cut-off picture on the rotated screen.
+            await self.mpv.set("video-aspect-override",
+                               "%.4f" % (self.cfg.video_width / self.cfg.height) if self.cfg.video_stretch else "-1")
             for side in ("left", "right", "top", "bottom"):   # the screen's right edge, after rotation
                 await self.mpv.set("video-margin-ratio-" + side, round(right, 4) if side == margin_side(self.cfg.rotate) else 0.0)
         self._shown = None

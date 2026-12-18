@@ -226,3 +226,17 @@ def test_mpv_is_killed_when_it_grows_too_big(monkeypatch):
 def test_rss_mb_unknown_pid():
     from mvpi.mpv import rss_mb
     assert rss_mb(999999999) == 0
+
+
+def test_video_stretch_uses_the_aspect_override_not_keepaspect(tmp_path):
+    async def go(stretch):
+        mpv = FakeMpv()
+        cfg = Config(shm_dir=str(tmp_path), width=1920, height=480, video_width=960, rotate=270,
+                     video_stretch=stretch)
+        agent = Agent(cfg, mpv=mpv)
+        await agent.set_mode("video", force=True)
+        return mpv.props
+    props = asyncio.run(go(True))
+    assert props["video-aspect-override"] == "2.0000" and "keepaspect" not in props
+    assert props["video-rotate"] == 270 and props["video-margin-ratio-top"] == 0.5
+    assert asyncio.run(go(False))["video-aspect-override"] == "-1"
