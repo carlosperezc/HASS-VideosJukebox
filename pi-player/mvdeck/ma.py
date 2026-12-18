@@ -11,6 +11,9 @@ from urllib.parse import quote
 import aiohttp
 
 
+IMAGE_SIZES = (80, 160, 256, 512, 1024)    # the only sizes /imageproxy accepts
+
+
 class MaError(Exception):
     pass
 
@@ -97,6 +100,9 @@ class MusicAssistant:
         path = img["path"]
         if img.get("remotely_accessible") and path.startswith("http"):
             return path
+        size = min(IMAGE_SIZES, key=lambda s: (s < size, abs(s - size)))  # MA refuses other sizes
+        if img.get("proxy_id"):                                            # MA 2.10+
+            return "%s/imageproxy/%s?size=%d" % (self.base, quote(img["proxy_id"], safe=""), size)
         return "%s/imageproxy?path=%s&provider=%s&size=%d" % (
             self.base, quote(quote(path, safe=""), safe=""), quote(img.get("provider") or "builtin"), size)
 

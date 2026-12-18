@@ -399,3 +399,12 @@ def test_pc_page_drawing(tmp_path):
     imgs = c.pc.key_images()
     assert len(imgs) == 8 and all(i.size == (ui.KEY, ui.KEY) for i in imgs)
     assert set(surf.keys) == set(range(8))
+
+
+def test_image_url_uses_proxy_id_and_a_valid_size():
+    from mvdeck.ma import MusicAssistant
+    ma = MusicAssistant("http://ma:8095", "t", None)
+    item = {"image": {"path": "a/cover.jpg", "provider": "fs", "proxy_id": "abc", "remotely_accessible": False}}
+    assert ma.image_url(item, 240) == "http://ma:8095/imageproxy/abc?size=256"
+    del item["image"]["proxy_id"]
+    assert ma.image_url(item, 100).endswith("&size=160")
