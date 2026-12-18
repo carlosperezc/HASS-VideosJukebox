@@ -75,6 +75,7 @@ class PanelData:
     homelab: dict | None = None     # lcd_notifier's summary: systems, problems, backups
     printer: dict | None = None     # the 3D printer while it prints (ha.printer_from_states)
     tile: str = "notes"             # music layout, under the clock: notes, weather, nas, shares or backups
+    backgrounds: dict = field(default_factory=dict)   # config "backgrounds": photo per full-width page, dim, blur
 
 
 def fmt_time(s: float | None) -> str:
@@ -100,6 +101,7 @@ class Painter:
     def __init__(self, img: Image.Image, fonts: Fonts):
         self.img, self.f = img, fonts
         self.d = ImageDraw.Draw(img)
+        self.meters: list | None = None          # bars and rings drawn, for the agent to animate (meters.py)
 
     def text(self, xy, s, size, color=TEXT, bold=False, anchor="la", width: int | None = None):
         font = self.f.get(size, bold)
@@ -133,6 +135,8 @@ class Painter:
 
     def bar(self, x, y, w, h, frac, color=ACCENT, track=TRACK):
         r = h // 2
+        if self.meters is not None:
+            self.meters.append(("bar", x, y, w, h, frac, color, track))
         self.d.rounded_rectangle((x, y, x + w, y + h), r, fill=track)
         frac = max(0.0, min(1.0, frac or 0))
         if frac > 0:
@@ -378,11 +382,98 @@ def toast(p: Painter, data: PanelData, w):
 
 # ---------------------------------------------------------------- layouts
 
+IDLE_BG = (6, 8, 12)
+PAGE_NAMES = {1: "pc", 2: "homelab", 3: "nas", 4: "backups"}   # idle page number -> its photo's name
+
+
+# Frosted-glass cards behind each section of the full-width pages: (x0, x1) of each, full height less a margin.
+# The pages' own column lines fall in the gaps.
+GLASS_CARDS = {
+    "main": [(12, 390), (935, 1385), (1405, -12)],          # the weather card is its own rounded photo
+    "main_print": [(12, 390), (410, 1385), (1405, -12)],    # while the 3D printer prints
+    "music": [(12, 1416), (1428, -12)],                     # cover + what plays | clock + the tiles
+    "video": [(12, -12)],                                   # beside the video: one panel, the PC strip in it
+    "pc": [(12, 572), (584, 1062), (1072, 1474), (1480, -12)],
+    "homelab": [(12, 390), (410, 1490), (1510, -12)],
+    "nas": [(12, 540), (560, 1530), (1550, -12)],
+    "backups": [(12, 390), (410, 1495), (1508, -12)],
+}
+
+
+def glass(img: Image.Image, cards: list, strength: float, radius: int = 22, margin: int = 12) -> Image.Image:
+    """Frosted glass panels over the photo: inside each card the photo is blurred much more and lifted
+    towards white, with a light sheen at the top and a thin light border. strength 0..1 (0: no cards)."""
+    from PIL import ImageFilter
+    k = max(0.0, min(1.0, strength))
+    if k <= 0 or not cards:
+        return img
+    w, h = img.size
+    frost = img.filter(ImageFilter.GaussianBlur(16))
+    frost = Image.blend(frost, Image.new("RGB", (w, h), (255, 255, 255)), 0.10 * k)
+    sheen = Image.new("L", (1, h))                       # lighter at the top of the glass
+    sheen.putdata([int(255 * 0.07 * k * max(0.0, 1 - y / (h * 0.45))) for y in range(h)])
+    frost = Image.composite(Image.new("RGB", (w, h), (255, 255, 255)), frost, sheen.resize((w, h)))
+    mask = Image.new("L", (w, h), 0)
+    md = ImageDraw.Draw(mask)
+    boxes = [(x0, margin, x1 if x1 > 0 else w + x1, h - margin) for x0, x1 in cards]
+    for b in boxes:
+        md.rounded_rectangle(b, radius, fill=255)
+    out = Image.composite(frost, img, mask)
+    line = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ld = ImageDraw.Draw(line)
+    for b in boxes:
+        ld.rounded_rectangle(b, radius, outline=(255, 255, 255, int(70 * k)), width=1)
+    out = out.convert("RGBA")
+    out.alpha_composite(line)
+    return out.convert("RGB")
+
+
+@lru_cache(maxsize=6)
+def _background(path: str, mtime: float, size: tuple, dim: float, blur: float, base: tuple,
+                shade: float = 0.0, page: str = "") -> Image.Image:
+    """The photo scaled to cover `size`, centre-cropped, softened, darkened towards `base`, then the
+    page's frosted glass cards (shade). mtime is in the key: replacing the file shows the new one at the next redraw."""
+    from PIL import ImageFilter
+    w, h = size
+    im = Image.open(path).convert("RGB")
+    k = max(w / im.width, h / im.height)
+    im = im.resize((max(w, round(im.width * k)), max(h, round(im.height * k))), Image.LANCZOS)
+    x, y = (im.width - w) // 2, (im.height - h) // 2
+    im = im.crop((x, y, x + w, y + h))
+    if blur > 0:
+        im = im.filter(ImageFilter.GaussianBlur(blur))
+    im = Image.blend(Image.new("RGB", size, base), im, max(0.0, min(1.0, dim)))
+    return glass(im, GLASS_CARDS.get(page, []), shade)
+
+
+def page_background(data: PanelData, size: tuple, name: str, cards: str = "", base=IDLE_BG) -> Image.Image:
+    """A full-width page's canvas: the photo `name` from the config with the glass cards `cards` (default:
+    name's), else the plain colour; img.info["photo"] says which. A missing or unreadable file falls back to
+    the plain colour (and is tried again at the next redraw)."""
+    cfg = data.backgrounds or {}
+    path = cfg.get(name, "") or ""
+    if path:
+        try:
+            dim, blur = float(cfg.get("dim", 0.6)), float(cfg.get("blur", 2))
+            shade = float(cfg.get("glass", 1))
+            img = _background(path, os.path.getmtime(path), tuple(size), dim, blur, base, shade,
+                              cards or name).copy()
+            img.info["photo"] = True
+            return img
+        except (OSError, ValueError):
+            pass
+    return Image.new("RGB", size, base)
+
+
 def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -> Image.Image:
     """Desktop-gadget style: analog clock and date | weather | network | PC; or the PC details page."""
     from . import gadgets as g
     w, h = size
-    img = Image.new("RGB", size, (6, 8, 12))
+    shown = (1 if data.page == 1 and data.pc else data.page if data.page in (2, 3, 4) and data.homelab else 0)
+    if shown:
+        img = page_background(data, size, PAGE_NAMES[shown])
+    else:
+        img = page_background(data, size, "main", "main_print" if data.printer else "main")
     p = Painter(img, fonts)
     if data.page == 1 and data.pc:
         g.pc_page(p, data, pc_name, w, h)
@@ -391,10 +482,14 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
     if data.page == 2 and data.homelab:
         g.homelab_page(p, data.homelab, data.now, w, h)
         toast(p, data, w)
+        if toast_note(data):
+            img.info.pop("meters", None)
         return img
     if data.page in (3, 4) and data.homelab:
         (g.nas_page if data.page == 3 else g.backups_page)(p, data.homelab, w, h)
         toast(p, data, w)
+        if toast_note(data):                       # the banner is on top: the bars keep still
+            img.info.pop("meters", None)
         return img
     cs = min(300, h - 190)
     g.analog_clock(img, data.now, 200, 22 + cs // 2, cs)
@@ -408,7 +503,8 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
         for sx in (400, 925, 1395):
             p.d.line((sx, 30, sx, h - 30), fill=sep, width=1)
         if data.wx:                                # on its photo, animated (scenes.py)
-            g.weather_scene(p, data.wx, data.now, 410, 14, 505, h - 28, "idle", (6, 8, 12),
+            g.weather_scene(p, data.wx, data.now, 410, 14, 505, h - 28, "idle",
+                            None if img.info.get("photo") else (6, 8, 12),
                             animate=not toast_note(data))
         else:
             g.weather_block(p, data.wx, data.now, 430, 18, 465, h - 36)
@@ -422,7 +518,7 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
 
 def render_video(data: PanelData, fonts: Fonts, size=(1100, 462), pc_name="PC") -> Image.Image:
     w, h = size
-    img = Image.new("RGB", size, BG)
+    img = page_background(data, size, "video", base=BG)
     p = Painter(img, fonts)
     v = data.video or {}
     x = 36
@@ -451,7 +547,7 @@ def render_video(data: PanelData, fonts: Fonts, size=(1100, 462), pc_name="PC") 
 
 def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -> Image.Image:
     w, h = size
-    img = Image.new("RGB", size, BG)
+    img = page_background(data, size, "music", base=BG)
     p = Painter(img, fonts)
     m = data.music or {}
     side = h - 60
@@ -482,7 +578,8 @@ def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") 
     if note:                                       # under the clock: the notification now,
         note_card(p, note, rx - 16, 180, col - 24, h - 200)
     elif data.tile == "weather" and data.wx:       # else the tiles in turn (agent.music_tile)
-        g.weather_scene(p, data.wx, data.now, rx - 16, 180, col - 8, h - 200, "tile", BG)
+        g.weather_scene(p, data.wx, data.now, rx - 16, 180, col - 8, h - 200, "tile",
+                        None if img.info.get("photo") else BG)
     elif data.tile == "nas" and lab.get("pools"):
         g.tile_nas(p, lab, rx, 186, col - 40, h - 206)
     elif data.tile == "shares" and lab.get("shares"):

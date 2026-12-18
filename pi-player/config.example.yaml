@@ -33,6 +33,21 @@ pc:                                 # sensors published by PC Monitor (X:\PC_Mon
 #   id: bar                         # the device name lcd_notifier uses
 #   summary: lcd/summary            # lcd_notifier's summary.topic: the "Home lab" idle page
 
+# Background photos for the full-width idle pages (any size, scaled to cover the page, centre-cropped).
+# Replace a file to change it (shown at the next redraw); change a path here, then restart mvpi.
+# A missing file leaves the plain dark colour. Leave the section out for no photos.
+backgrounds:
+  main: /usr/local/share/mvpi/backgrounds/main.jpg        # clock, weather, network, PC
+  music: /usr/local/share/mvpi/backgrounds/music.jpg      # Music Assistant playing on this Pi
+  video: /usr/local/share/mvpi/backgrounds/video.jpg      # beside a playing video (video_width less wide)
+  pc: /usr/local/share/mvpi/backgrounds/pc.png            # PC details
+  homelab: /usr/local/share/mvpi/backgrounds/homelab.png  # systems + backups lines
+  nas: /usr/local/share/mvpi/backgrounds/nas.png          # pools, shares, disk temperatures
+  backups: /usr/local/share/mvpi/backgrounds/backups.png  # jobs, backup disks
+  dim: 0.6                          # how much of the photo shows (0 = none, 1 = full brightness)
+  blur: 2                           # softening, in pixels (0 = sharp)
+  glass: 1                          # frosted glass panels behind each section (0 = none, 1 = full)
+
 # 3D printer (ankerctl sensors in HA): while it prints, its progress replaces weather + network.
 # printer:
 #   prefix: sensor.ankermake_m5_    # "" = no printer

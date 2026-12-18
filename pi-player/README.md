@@ -32,10 +32,85 @@ Built for a **Raspberry Pi 2** and a **1920x462 bar screen**:
   the alert's colour (info blue, ok green, warn orange, alarm red). lcd_notifier sends it what its
   `alerts.devices` / `printer.devices` name. `POST /notify {"title", "message", "ms", "level"}` shows one too.
 - **Idle pages** (turning every `idle_page_s`): clock / weather / network / PC; the PC details while the PC
-  is on; **Home lab** (display3's systems tiles and backups lines, from lcd_notifier's retained
-  `lcd/summary`) while it comes. While the 3D printer prints, its progress replaces weather and network.
+  is on; **Home lab** (display3's systems tiles and backups lines), **NAS** (pools, shares, disk
+  temperatures) and **Backups** (jobs, backup disks), all from lcd_notifier's retained `lcd/summary`,
+  while it comes. While the 3D printer prints, its progress replaces weather and network.
+  The main page (clock, weather, network, PC), the music and video layouts, PC details, Home lab, NAS and Backups pages can each have
+  a background photo (`backgrounds:` in
+  the config: one path per page, plus `dim`, `blur` and `glass`). It is scaled to cover the page,
+  softened and darkened, and each section of the page sits on a frosted glass panel over it. Replace the file to change it; a missing file leaves the plain colour.
+- **Music column.** While music plays, the right column turns every `tile_s` (15 s) through notes + PC,
+  weather, NAS, shares and backups.
 - **Music.** squeezelite makes the Pi a Music Assistant player on the USB audio adapter. A video pauses
   the music; music started from Music Assistant pauses the video (shown as paused in HA).
+
+## Architecture
+
+```
+ Home Assistant ──REST──┐            ┌── MQTT broker ── lcd_notifier (alerts, lcd/summary)
+ Music Assistant ──API──┤            │
+                        ▼            ▼
+ MV Jukebox ──HTTP/ws──► mvpi agent (asyncio) ──JSON IPC──► mpv (DRM/KMS, no desktop) ──► HDMI screen
+   (transcodes to          │  draws pictures with Pillow,         plays the H.264 stream and
+    H.264, streams it)     │  hands them over as overlays         composites the overlays
+                           │
+ Stream Deck + ──USB──► mvdeck ──► Music Assistant API, Home Assistant API, the agent's HTTP API
+ squeezelite ──────────► USB audio (the Pi as a Music Assistant speaker)
+```
+
+Three services, all systemd units started at boot and configured in `/etc/mvpi/config.yaml` (secrets in
+`/etc/mvpi/mvpi.env`):
+
+| Service | What it does |
+|---|---|
+| `mvpi` (`mvpi/`) | The agent. Runs mpv, talks to the jukebox, reads Home Assistant, Music Assistant and MQTT, and draws everything on the screen except the video itself. HTTP API on port 8090. |
+| `mvdeck` (`mvdeck/`) | The Stream Deck +: draws its keys and touch strip, turns presses and dials into Music Assistant and Home Assistant calls. |
+| `squeezelite` | Plays Music Assistant's audio on the USB adapter. |
+
+### The agent's modules
+
+| Module | Role |
+|---|---|
+| `agent.py` | The asyncio program: HTTP/websocket API for the jukebox, polling loops, which page is on screen, and the overlay loops below. |
+| `mpv.py` | mpv's JSON IPC socket: commands, properties, events. |
+| `ha.py` | Home Assistant REST: weather, PC Monitor sensors, the printer, the music player. |
+| `lcdbus.py` | MQTT client: joins lcd_notifier as display `bar`, receives alerts and `lcd/summary`. |
+| `panel.py` | The layouts (idle, music, video) drawn with Pillow; `Painter` holds the drawing helpers. |
+| `gadgets.py` | The pieces drawn on the panel: station clock, weather, network meter, PC, home lab, NAS, backups, 3D printer. |
+| `scenes.py` | Animated weather scenes: a weather photo sliding slowly sideways under rain, snow, stars, fog, wind, lightning. |
+| `meters.py` | Storage bars and rings that grow in and shine once when their page or tile appears. |
+
+### How the screen is drawn
+
+The Pi 2 cannot redraw a 1920-pixel picture many times a second, so the screen is built from **mpv
+overlays**, each a raw BGRA picture in shared memory (`/dev/shm`) that mpv composites over the video.
+Higher ids are drawn on top:
+
+| Id | Overlay | Updated |
+|---|---|---|
+| 0 | the panel (everything still) | only when what it shows changes |
+| 1 | song caption over the video | when a song starts |
+| 2 | a notification's weather icon | 6 fps while the banner shows |
+| 3 | the weather scene's photo | up to 16 times a second, but costs nothing: the wide photo is written once and mpv is only given a new read offset |
+| 4 | the clock (red second hand) | 5 fps |
+| 5 | the weather scene's effects, text and icon | 8 fps, from 32 transparent frames worked out once per weather |
+| 6 | storage bars and rings coming in | about 2.5 s when a NAS/Backups page or tile appears, then removed |
+
+The panel is drawn in a worker thread, and the layout is the landscape one; for a portrait panel
+mounted sideways (`rotate: 90/270`) every picture is turned before it goes to mpv. Each overlay is
+double-buffered so mpv never reads a half-written file. Animations stop while a notification banner
+is on screen, so nothing covers it. `GET /panel` returns the last panel as a PNG.
+
+### Data flow
+
+- **Video:** HA → jukebox → the agent (`/play`, websocket events back) → mpv plays the jukebox's H.264
+  stream.
+- **Music:** Music Assistant → squeezelite (sound); the agent reads the player for the music layout;
+  mvdeck controls it.
+- **Alerts and the summary:** lcd_notifier → MQTT `lcd/bar` and `lcd/summary` → the agent (banner,
+  notes, home lab/NAS/backups pages).
+- **The PC:** PC Monitor on the PC → MQTT → Home Assistant entities → the agent (vitals) and mvdeck
+  (volume, media keys, launchers).
 
 ## Install
 
@@ -77,7 +152,7 @@ No Companion, no PC: `mvdeck.service` talks to Music Assistant directly (its HTT
 |---|---|---|
 | Keys, top row | | cover (play/pause), previous, play/pause, next |
 | Keys, bottom row | | speaker (opens the speakers page), shuffle, repeat (off/all/one), like |
-| Dial 1 | volume | mute |
+| Dial 1 | volume (the bar's, or the PC's) | switch between the bar's and the PC's volume (with a PC page; back to the bar after 30 s untouched); **hold** 1 s: mute |
 | Dial 2 | seek (5 s a step, applied when you stop) | **next page** (on every page) |
 | Dial 3 | scroll the queue | jump to that track |
 | Dial 4 | scroll the playlists | play it; **hold** 1 s: add the current track to it |

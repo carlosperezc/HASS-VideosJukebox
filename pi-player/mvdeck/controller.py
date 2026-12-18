@@ -3,7 +3,8 @@
 Music page
   keys    [cover: play/pause] [prev] [play/pause] [next]
           [speaker: pick]     [shuffle] [repeat] [like]
-  dial 1  volume (push: mute)          dial 2  seek (push: next page)
+  dial 1  volume (push: bar <-> PC volume, when there is a PC page; hold: mute)
+  dial 2  seek (push: next page)
   dial 3  scroll the queue (push: jump to it)
   dial 4  scroll the playlists (push: play it, hold: add the current track to it)
   strip   now playing + progress | queue | playlists; tap zones 1-2 = play/pause, 3/4 = like pushing dial 3/4
@@ -38,7 +39,8 @@ from .ma import MaError, MusicAssistant, elapsed
 
 log = logging.getLogger("mvdeck")
 
-HOLD_S = 0.8          # dial 4 held this long = add to playlist
+HOLD_S = 0.8          # dial 4 held this long = add to playlist; dial 1 = mute
+PC_VOL_S = 30         # dial 1 goes back to the bar's volume after this long untouched on the PC's
 BROWSE_S = 8          # a scrolled queue/playlist cursor goes back after this
 OVER_S = 2            # volume/seek overlay stays this long after the last turn
 
@@ -103,8 +105,12 @@ class Controller:
         self.lcur_at = 0.0
         self.lists: list[dict] = []
         self.push4_at: float | None = None
+        self.push1_at: float | None = None
+        self.vol_pc = False                # dial 1 turns the PC's volume (pushed over from the bar's)
+        self.vol_pc_at = 0.0
         # drawing
         self.sent: dict = {}
+        self._strip_key = None
         self.cover_url: str | None = None
         self.cover: bytes | None = None
         self.brightness: int | None = None
@@ -220,13 +226,13 @@ class Controller:
                       "title": (t or a) if nxt else "—", "sub": a if t else ""}
         s["lists"] = {"label": "Music video", "title": v.get("mix") or "Jukebox",
                       "sub": "paused" if v.get("paused") else "playing"}
-        return s
+        return self._pc_volume(s, now)
 
     async def refresh(self):
         await self.read_video()
         hp = self.hp()
         todo = [hp] if hp else []
-        if self.pc and self.pc is not hp and time.time() - self.pc_read_at > 15:
+        if self.pc and self.pc is not hp and (time.time() - self.pc_read_at > 15 or self.vol_pc):
             todo.append(self.pc)           # the PC's now playing keeps the deck awake
         if self.pc in todo:
             self.pc_read_at = time.time()
@@ -314,6 +320,11 @@ class Controller:
                     self._run(c)
             self.draw()
             return
+        if i == 0 and self.vol_pc and self.pc:
+            self.vol_pc_at = now
+            self._run(self.pc.volume(steps))
+            self.draw()
+            return
         if self.vmode():
             if i == 0:
                 base = self.vol_target if self.vol_target is not None else int(self.video.get("volume") or 100)
@@ -358,6 +369,21 @@ class Controller:
             if c:
                 self._run(c)
             return
+        if i == 0:                         # mute if held; else swap bar / PC volume (or mute, no PC page)
+            if pressed:
+                self.push1_at = time.time()
+                return
+            held = self.push1_at is not None and time.time() - self.push1_at >= HOLD_S
+            self.push1_at = None
+            if held or not self.pc:
+                if self.vol_pc:
+                    self._run(self.pc.mute())
+                elif not self.vmode():
+                    self._run(self._mute())
+            else:
+                self._swap_volume()
+            self.draw()
+            return
         if self.vmode():
             return
         if i == 3:                         # play on release, add if held
@@ -370,10 +396,35 @@ class Controller:
             return
         if not pressed:
             return
-        if i == 0:
-            self._run(self._mute())
-        elif i == 2:
+        if i == 2:
             self._run(self._jump())
+
+    def _swap_volume(self):
+        if not self.vol_pc and not self.pc.pc_online():
+            self.say("The PC is off", 1.5)
+            return
+        self.vol_pc = not self.vol_pc
+        self.vol_pc_at = time.time()
+        self.say("Dial 1: PC volume" if self.vol_pc else "Dial 1: bar volume", 1.2)
+
+    def _pc_volume(self, s: dict, now: float) -> dict:
+        """The strip's volume knob showing the PC's volume while dial 1 is on it."""
+        if self.vol_pc and now - self.vol_pc_at > PC_VOL_S:
+            self.vol_pc = False
+        if not self.vol_pc or not self.pc:
+            return s
+        pc = self.pc
+        try:
+            vol = int(float(pc._state(pc.e_vol)))
+        except (TypeError, ValueError):
+            vol = None
+        recent = pc.vol_target is not None and now - pc.vol_at < 5
+        s.pop("over1", None)
+        s.update(vol_label="PC volume", volume=pc.vol_target if recent else vol,
+                 muted=pc._state(pc.e_mute) == "on")
+        if recent and now - pc.vol_at < OVER_S:
+            s["over1"] = {"label": "PC volume", "value": "%d%%" % pc.vol_target, "frac": pc.vol_target / 100}
+        return s
 
     def pages(self) -> list[str]:
         return ["music"] + [pg.name for pg in self.ha_pages]
@@ -615,7 +666,7 @@ class Controller:
                           "title": pl.get("name", ""), "sub": "%d/%d" % (self.lcur % len(self.lists) + 1, len(self.lists))}
         else:
             s["lists"] = {"label": "Playlists", "title": "Turn to browse", "sub": ""}
-        return s
+        return self._pc_volume(s, now)
 
     def keys(self) -> list[Image.Image]:
         f = self.fonts
@@ -677,17 +728,22 @@ class Controller:
                 self.sent[i] = sig
         hp = self.hp()
         if hp:
+            self._strip_key = None
             pages = self.pages()
             img = hp.strip("Page %d/%d · push dial 2: next page" % (pages.index(self.page) + 1, len(pages)))
         else:
             st = self.strip_state()
             if self.vmode() and "msg" not in st:
                 st = self.video_strip_state()
-            img = ui.strip(self.fonts, dict(st, cover=self.frame if self.vmode() else self.cover))
-        sig = self._sig(img)
-        if self.sent.get("strip") != sig:
-            self.surface.set_strip(img)
-            self.sent["strip"] = sig
+            cover = self.frame if self.vmode() else self.cover
+            k = (repr(sorted(st.items())), hash(cover))
+            img = None if k == self._strip_key else ui.strip(self.fonts, dict(st, cover=cover))
+            self._strip_key = k                 # unchanged (nothing playing): not drawn again
+        if img is not None:
+            sig = self._sig(img)
+            if self.sent.get("strip") != sig:
+                self.surface.set_strip(img)
+                self.sent["strip"] = sig
         pc_playing = any(pg.playing() for pg in self.ha_pages)
         idle = time.time() - self.touched > self.cfg.dim_after_s and self.q.get("state") != "playing" \
             and not pc_playing and not (self.video and not self.video.get("paused"))

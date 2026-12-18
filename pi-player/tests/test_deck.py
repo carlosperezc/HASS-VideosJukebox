@@ -380,6 +380,35 @@ def test_swipe_flips_to_the_pc_page_and_its_keys_work(tmp_path):
     assert not ma.calls                                    # nothing went to Music Assistant
 
 
+def test_dial1_push_swaps_bar_and_pc_volume(tmp_path):
+    import time as _t
+    from mvdeck import controller as ctl
+    ma, surf, ha, c = pc_env(tmp_path)
+
+    async def go():
+        await c.refresh()
+        assert c.page == "music"
+        c.dial_push(0, True)
+        c.dial_push(0, False)                            # short push: dial 1 now on the PC
+        assert c.vol_pc
+        c.dial_turn(0, 2)
+        await settle(c, 0.4)
+        assert c.strip_state().get("vol_label") == "PC volume" or c.msg
+        c.dial_push(0, True)
+        c.push1_at = _t.time() - 1                       # held: mute the PC
+        c.dial_push(0, False)
+        await settle(c)
+        c.vol_pc_at = _t.time() - ctl.PC_VOL_S - 1       # untouched a while: back to the bar
+        c.msg = None
+        assert "vol_label" not in c.strip_state() and not c.vol_pc
+        c.dial_turn(0, 1)
+        await settle(c, 0.4)
+    run(go())
+    assert ("number", "set_value", {"entity_id": "number.hackintosh_volume", "value": 44}) in ha.calls
+    assert ("switch", "toggle", {"entity_id": "switch.hackintosh_mute"}) in ha.calls
+    assert [a for cmd, a in ma.calls if cmd == "players/cmd/volume_set"] == [{"player_id": "salon", "volume_level": 22}]
+
+
 def test_pc_off_greys_out_and_ignores_presses(tmp_path):
     ma, surf, ha, c = pc_env(tmp_path, pc_on=False)
 

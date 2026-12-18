@@ -75,6 +75,7 @@ async def amain(path: str):
                     surface.close()
                     if surface.open():
                         ctrl.sent.clear()
+                        ctrl._strip_key = None
                         ctrl.brightness = None
                         ctrl.draw()
                     else:

@@ -12,6 +12,7 @@ import asyncio
 import collections
 import contextlib
 import io
+import json
 import logging
 import os
 import time
@@ -34,8 +35,24 @@ log = logging.getLogger("mvpi")
 PANEL, CAPTION, ICON = 0, 1, 2   # mpv overlay ids (higher ids are drawn on top)
 CLOCK = 4                        # overlay id of the analog clock while its second hand moves
 CLOCK_FPS = 5
-SCENE = 3                        # overlay id of the animated weather scene (scenes.py)
+SCENE_BG = 3                     # overlay id of the weather scene's sliding photo (scenes.py) ...
+SCENE = 5                        # ... and of its animated weather, text and icon, drawn over it
+METER = 6                        # overlay id of the storage bars and rings coming in (meters.py)
+SLIDE_FPS = 16                   # how often the photo moves on (it only costs mpv a new read offset)
 ANIM_FPS = 6                     # the weather icon of a notification
+
+
+def strip_view(bw: int, w: int, h: int, ox: int, rotate: int) -> tuple[int, int]:
+    """Byte offset and stride for mpv to show the w x h window starting at ox on a bw x h strip that was
+    turned `rotate` degrees clockwise (as rotate_box does) and written as BGRA."""
+    r = rotate % 360
+    if r == 90:
+        return ox * h * 4, h * 4
+    if r == 270:
+        return (bw - ox - w) * h * 4, h * 4
+    if r == 180:
+        return (bw - ox - w) * 4, bw * 4
+    return ox * 4, bw * 4
 
 
 def margin_side(rotate: int) -> str:
@@ -98,9 +115,16 @@ class Config:
     mqtt_topic: str = ""                 # default lcd/<id>
     mqtt_group: str = "lcd/global"       # the displays' group topic: its alerts show here too
     mqtt_summary: str = "lcd/summary"    # lcd_notifier's summary.topic: the "Home lab" idle page ("": none)
+    # The video as a Home Assistant media player (mvpi/hamedia.py, needs HACS mqtt_media_player). "": off
+    ha_media: str = "Bar screen video"
+    ha_discovery: str = "homeassistant"
+    jukebox_mqtt_prefix: str = "mvjukebox"   # next/previous go to the jukebox's <prefix>/cmd
     # 3D printer (ankerctl sensors in HA): while it prints, its progress replaces weather + network
     printer_prefix: str = "sensor.ankermake_m5_"   # "": none
     printer_printing: list[str] = field(default_factory=lambda: ["printing", "paused"])
+    # Background photos for the full-width idle pages: {pc, homelab, nas, backups: path, dim, blur}.
+    # Replace a file (or change a path and restart) to change it; a missing file means the plain colour.
+    backgrounds: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: str | None) -> "Config":
@@ -121,6 +145,9 @@ class Agent:
         self.token = token
         self.mqtt_login = mqtt_login
         self.bus: LcdBus | None = None
+        self.media = None                      # hamedia.MediaPlayer when ha_media is set
+        self._media_force = True
+        self._announce_lock = asyncio.Lock()
         self.mpv = mpv or Mpv(cfg.mpv_args, cfg.mpv_socket, self.on_mpv, cfg.mpv_max_mb)
         self.mpv.on_event = self.on_mpv
         self.fonts = Fonts(cfg.font, cfg.font_bold)
@@ -156,6 +183,9 @@ class Agent:
         self._clock_shown = False
         self._scene_frames: dict = {}            # key -> [(raw bgra, x, y, w, h), ...] ready for mpv (idle + music)
         self._scene_shown = False
+        self._meters: dict | None = None       # the bars and rings being brought in (meters.py)
+        self._meter_name: str | None = None    # which page or tile they belong to: a new one animates
+        self._meter_shown = False
         self.panel_img: tuple[Image.Image, int] | None = None   # the last panel drawn, and its x (GET /panel)
         self._shown: tuple | None = None
         self._caption_task: asyncio.Task | None = None
@@ -296,7 +326,7 @@ class Agent:
         return PanelData(now=datetime.now(), pc=self.pc, video=video, music=self.music, toast=toast,
                          weather=self.weather, wx=self.wx, net=list(self.net),
                          cpu_hist=list(self.cpu_hist), page=self.idle_page(), homelab=self.fresh_homelab(), tile=self.music_tile(),
-                         printer=self.printer,
+                         printer=self.printer, backgrounds=self.cfg.backgrounds or {},
                          notes=[n for n in self.notes if time.time() - n["at"] < 3600][::-1])
 
     def fresh_homelab(self) -> dict | None:
@@ -341,7 +371,15 @@ class Agent:
         if key == self._shown:
             return
         img = await asyncio.to_thread(render, self.mode, data, self.fonts, (w, h), self.cfg.pc_name)
+        first = await self._meters_for(img, x)
         await self.show_overlay(PANEL, img, x, 0)
+        if first is not None:                  # straight over it, so the full bars do not flash first
+            await self.show_overlay(METER, first, *self._meters["at"])
+            self._meter_shown = True
+        elif self._meters is None and self._meter_shown:
+            self._meter_shown = False
+            with contextlib.suppress(MpvError):
+                await self.mpv.command("overlay-remove", METER)
         self._shown = key
         self.panel_img = (img, x)
         a = img.info.get("anim")
@@ -363,6 +401,144 @@ class Agent:
             self._scene_shown = False
             with contextlib.suppress(MpvError):
                 await self.mpv.command("overlay-remove", SCENE)
+                await self.mpv.command("overlay-remove", SCENE_BG)
+
+    async def _meters_for(self, img: Image.Image, x: int):
+        """Note the panel's bars and rings (gadgets.animated). A page or tile not on screen just before
+        starts its animation: its first frame is returned, to show at once."""
+        from mvpi import meters
+        m = img.info.get("meters")
+        if not m:
+            self._meter_name, self._meters = None, None
+            return None
+        name, lst = m
+        bx = meters.box(lst, img.size)
+        base = img.crop(bx)
+        fresh = name != self._meter_name
+        self._meter_name = name
+        t0 = time.monotonic() if fresh else (self._meters or {}).get("t0")
+        if t0 is None:                         # already brought in: it just stays as the panel draws it
+            self._meters = None
+            return None
+        self._meters = {"lst": lst, "base": base, "origin": bx[:2], "at": (bx[0] + x, bx[1]), "t0": t0}
+        if not fresh:
+            return None
+        return await asyncio.to_thread(meters.frame, base, lst, bx[:2], 0.0)
+
+    async def meter_loop(self) -> None:
+        """The storage bars and rings growing, then shining once; then their overlay goes."""
+        from mvpi import meters
+        while True:
+            await asyncio.sleep(1 / meters.FPS)
+            m = self._meters
+            if not m or not self.mpv.ready.is_set():
+                continue
+            try:
+                t = time.monotonic() - m["t0"]
+                if t >= meters.DONE_S:
+                    if self._meters is m:
+                        self._meters = None
+                    self._meter_shown = False
+                    with contextlib.suppress(MpvError):
+                        await self.mpv.command("overlay-remove", METER)
+                    continue
+                fr = await asyncio.to_thread(meters.frame, m["base"], m["lst"], m["origin"], t)
+                if self._meters is m:          # still the same page
+                    await self.show_overlay(METER, fr, *m["at"])
+                    self._meter_shown = True
+            except Exception:  # noqa: BLE001
+                log.exception("meters")
+                self._meters = None
+
+    # ------------------------------------------------------------------ Home Assistant media player
+
+    def _media_connected(self) -> None:
+        if self.media and self.bus:
+            self.bus.publish(self.media.config_topic, json.dumps(self.media.discovery()), retain=True, qos=1)
+            self._media_force = True
+
+    async def _media_snapshot(self) -> dict:
+        snap: dict = {"state": "idle"}
+        cur = self.current
+        if cur:
+            m = cur["meta"]
+            snap.update(state="paused" if self.paused else "playing", title=m.get("title"),
+                        artist=m.get("artist"), album=m.get("mix") or (str(m["year"]) if m.get("year") else ""),
+                        duration=m.get("duration"), position=float(m.get("start") or 0) + await self.position(),
+                        frame=self.frame, frame_n=self.frame_n)
+        with contextlib.suppress(MpvError):
+            snap["volume"] = await self.mpv.get("volume", None)
+            snap["muted"] = await self.mpv.get("mute", None)
+        return snap
+
+    async def media_loop(self) -> None:
+        """What plays, sent to Home Assistant when it changes (hamedia.py)."""
+        while True:
+            await asyncio.sleep(1)
+            if not (self.media and self.bus and self.bus.connected() and self.mpv.ready.is_set()):
+                continue
+            try:
+                force, self._media_force = self._media_force, False
+                for topic, payload in self.media.updates(await self._media_snapshot(), time.monotonic(), force):
+                    self.bus.publish(topic, payload, retain=True)
+            except Exception:  # noqa: BLE001
+                log.exception("media player state")
+
+    def _media_cmd(self, topic: str, payload: bytes) -> None:
+        from mvpi.hamedia import parse_command
+        cmd = parse_command(self.media.cmd_prefix(), topic, payload) if self.media else None
+        if cmd:
+            t = asyncio.ensure_future(self._media_do(*cmd))
+            self._bg.add(t)
+            t.add_done_callback(self._bg.discard)
+
+    async def _media_do(self, cmd: str, val) -> None:
+        log.info("Home Assistant: %s %s", cmd, "" if val is None else val)
+        try:
+            if cmd in ("play", "pause", "playpause"):
+                await self.pause({"play": False, "pause": True}.get(cmd, not self.paused))
+            elif cmd in ("next", "previous") and self.bus:
+                self.bus.publish(self.cfg.jukebox_mqtt_prefix.rstrip("/") + "/cmd", cmd, retain=False, qos=1)
+            elif cmd == "volume":
+                await self.mpv.set("volume", round(val * 100))
+            elif cmd == "mute":
+                await self.mpv.set("mute", bool(val))
+            elif cmd == "playmedia":
+                await self.announce(val)
+            self._media_force = cmd in ("volume", "mute")      # show the new value at once
+        except MpvError as err:
+            log.warning("Home Assistant %s: %s", cmd, err)
+
+    def _audio_device(self) -> str:
+        for a in self.cfg.mpv_args:
+            if a.startswith("--audio-device="):
+                return a
+        return "--audio-device=alsa/default"
+
+    async def announce(self, url: str) -> None:
+        """A sound or a TTS message from Home Assistant, over whatever plays: a second mpv, audio only;
+        a video playing is turned down meanwhile. One at a time."""
+        async with self._announce_lock:
+            duck = None
+            if self.current and not self.paused:
+                with contextlib.suppress(MpvError):
+                    duck = await self.mpv.get("volume", None)
+                    if isinstance(duck, (int, float)):
+                        await self.mpv.set("volume", round(duck * 0.3))
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "mpv", "--no-video", "--no-config", "--really-quiet", self._audio_device(), url,
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                try:
+                    await asyncio.wait_for(proc.wait(), 120)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                if proc.returncode:
+                    log.warning("announcement %s: mpv exit %s", url, proc.returncode)
+            finally:
+                if isinstance(duck, (int, float)):
+                    with contextlib.suppress(MpvError):
+                        await self.mpv.set("volume", round(duck))
 
     async def hide_icon(self) -> None:
         self._anim_shown = False
@@ -391,20 +567,25 @@ class Agent:
                 self._anim = None
 
     def _scene_prepare(self, spec) -> tuple:
-        """All the scene's frames, turned for the screen and as BGRA: then each tick only writes bytes."""
+        """The scene turned for the screen and as BGRA, so each tick only writes bytes: its transparent
+        frames, and the wide photo that slides under them (its width, and its bytes)."""
         from mvpi import scenes
         out = []
-        for fr in scenes.frames(spec):
+        for fr in scenes.frames(spec, layer=True):
             im, x, y = rotate_box(fr, spec.x, spec.y, self.cfg.width, self.cfg.height, self.cfg.rotate)
             out.append((bgra(im), x, y, im.width, im.height))
-        return spec.key, out
+        st = scenes.strip(spec)
+        turned, _, _ = rotate_box(st, 0, 0, self.cfg.width, self.cfg.height, self.cfg.rotate)
+        return spec.key, {"frames": out, "bw": st.width, "strip": bgra(turned)}
 
     async def scene_loop(self) -> None:
-        """The weather scene, scenes.FPS frames a second, as its own overlay over the panel."""
+        """The weather scene as two overlays over the panel: the photo sliding SLIDE_FPS times a second
+        underneath, and the weather on top, scenes.FPS frames a second."""
         from mvpi import scenes
         prep: asyncio.Task | None = None
+        strip_key, strip_path, last_ox, last_fr = None, "", None, None
         while True:
-            await asyncio.sleep(1 / scenes.FPS)
+            await asyncio.sleep(1 / SLIDE_FPS)
             sc = self._scene
             if sc is None or not self.mpv.ready.is_set():
                 continue
@@ -424,12 +605,29 @@ class Agent:
                 prep = None
                 continue
             try:
-                frames = self._scene_frames[sc.key]
-                raw, x, y, w, h = frames[int(time.monotonic() * scenes.FPS) % len(frames)]
-                buf = self._bufs[SCENE] = self._bufs.get(SCENE, 0) ^ 1
-                path = os.path.join(self.cfg.shm_dir, f"mvpi-{SCENE}-{buf}.bgra")
-                Path(path).write_bytes(raw)
-                await self.mpv.command("overlay-add", SCENE, x, y, path, 0, "bgra", w, h, w * 4)
+                sd = self._scene_frames[sc.key]
+                now = time.monotonic()
+                frames = sd["frames"]
+                _, x, y, w, h = frames[0]
+                if strip_key != sc.key or not self._scene_shown:
+                    if strip_key != sc.key:
+                        buf = self._bufs[SCENE_BG] = self._bufs.get(SCENE_BG, 0) ^ 1
+                        strip_path = os.path.join(self.cfg.shm_dir, f"mvpi-{SCENE_BG}-{buf}.bgra")
+                        Path(strip_path).write_bytes(sd["strip"])
+                    strip_key, last_ox, last_fr = sc.key, None, None
+                ox = scenes.slide_x(sd["bw"] - sc.w, now)
+                if ox != last_ox:
+                    off, stride = strip_view(sd["bw"], sc.w, sc.h, ox, self.cfg.rotate)
+                    await self.mpv.command("overlay-add", SCENE_BG, x, y, strip_path, off, "bgra", w, h, stride)
+                    last_ox = ox
+                i = int(now * scenes.FPS) % len(frames)
+                if i != last_fr:
+                    raw = frames[i][0]
+                    buf = self._bufs[SCENE] = self._bufs.get(SCENE, 0) ^ 1
+                    path = os.path.join(self.cfg.shm_dir, f"mvpi-{SCENE}-{buf}.bgra")
+                    Path(path).write_bytes(raw)
+                    await self.mpv.command("overlay-add", SCENE, x, y, path, 0, "bgra", w, h, w * 4)
+                    last_fr = i
                 self._scene_shown = True
             except MpvError:
                 pass
@@ -446,9 +644,10 @@ class Agent:
             if ck is None or not self.mpv.ready.is_set():
                 continue
             try:
-                x, y, size = ck
+                x, y, size, *see = ck
                 now = datetime.now()
-                img = await asyncio.to_thread(gadgets.station_clock, now, size, gadgets.second_angle(now))
+                img = await asyncio.to_thread(gadgets.station_clock, now, size, gadgets.second_angle(now),
+                                              None if see and see[0] else (6, 8, 12))
                 if self._clock != ck:                  # the page changed meanwhile
                     continue
                 await self.show_overlay(CLOCK, img, x, y)
@@ -710,6 +909,12 @@ class Agent:
                               lambda a: loop.call_soon_threadsafe(self.notify, a.title, a.text, int(a.seconds * 1000),
                                                                   a.level, a.icon),
                               c.mqtt_summary, lambda b: loop.call_soon_threadsafe(self.set_homelab, b), c.mqtt_group)
+            if c.ha_media:
+                from mvpi.hamedia import MediaPlayer
+                self.media = MediaPlayer(c.mqtt_id, c.ha_media, self.bus.topic + "/status", c.ha_discovery)
+                self.bus.listen(self.media.cmd_prefix(),
+                                lambda t, p: loop.call_soon_threadsafe(self._media_cmd, t, p))
+                self.bus.on_connected.append(lambda: loop.call_soon_threadsafe(self._media_connected))
             try:
                 self.bus.start()
             except Exception as err:                 # paho missing, bad host...: the rest keeps working
@@ -717,7 +922,8 @@ class Agent:
                 self.bus = None
         tasks = [asyncio.create_task(c) for c in (self.mpv.run(), self.ha_loop(), self.panel_loop(),
                                                   self.register_loop(), self.anim_loop(),
-                                                  self.scene_loop(), self.clock_loop())]
+                                                  self.scene_loop(), self.clock_loop(), self.meter_loop(),
+                                                  self.media_loop())]
         try:
             await asyncio.gather(*tasks)
         finally:

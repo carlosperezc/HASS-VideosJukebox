@@ -392,7 +392,10 @@ def strip(fonts: Fonts, s: dict) -> Image.Image:
         vol = None
     muted = bool(s.get("muted")) and not ov
     icon(d, "speaker", x + 26, 70, 26, (255, 214, 120) if muted else TEXT)
-    p.text((x + 48, 56), "Muted" if muted else "Volume", 13, (255, 214, 120) if muted else FAINT, anchor="lm")
+    label = s.get("vol_label") or "Volume"              # "PC volume" while dial 1 turns the PC's
+    pc = label != "Volume"
+    p.text((x + 48, 56), ("PC muted" if pc else "Muted") if muted else label, 13,
+           (255, 214, 120) if muted else (120, 200, 255) if pc else FAINT, anchor="lm")
     p.text((x + 48, 79), "%d%%" % vol if vol is not None else "–", 20, TEXT, bold=True, anchor="lm")
     ring(d, x + 166, 70, 20, (vol or 0) / 100, on=not muted)
 
@@ -426,3 +429,11 @@ def speaker_off_strip(fonts: Fonts, text: str) -> Image.Image:
     img = strip_bg()
     Painter(img, fonts).text((400, 50), text, 26, TEXT, bold=True, anchor="mm", width=760)
     return img
+
+
+# The keys are worked out again every second, but rarely change: drawing them (fonts, shadows) is what
+# cost the Pi 2 most. The same arguments give the same, shared picture: callers must not draw on it.
+key_icon = lru_cache(maxsize=96)(key_icon)
+key_text = lru_cache(maxsize=96)(key_text)
+key_ha = lru_cache(maxsize=96)(key_ha)
+key_cover = lru_cache(maxsize=8)(key_cover)

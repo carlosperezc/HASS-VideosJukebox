@@ -54,10 +54,11 @@ def _clock_face(size: int) -> Image.Image:
 
 
 @lru_cache(maxsize=4)
-def _station_face(size: int, bg: tuple) -> Image.Image:
-    """Station-clock dial: white disc, 60 minute strokes, 12 heavy hour bars (supersampled)."""
+def _station_face(size: int, bg: tuple | None) -> Image.Image:
+    """Station-clock dial: white disc, 60 minute strokes, 12 heavy hour bars (supersampled).
+    bg None: transparent around the disc (RGBA), for a page with a background photo."""
     S = size * SS
-    face = Image.new("RGB", (S, S), bg)
+    face = Image.new("RGBA", (S, S), (0, 0, 0, 0)) if bg is None else Image.new("RGB", (S, S), bg)
     d = ImageDraw.Draw(face)
     c, r = S / 2, S / 2 * 0.98
     d.ellipse((c - r, c - r, c + r, c + r), fill=(250, 250, 250))
@@ -74,7 +75,7 @@ def _station_face(size: int, bg: tuple) -> Image.Image:
 
 
 def station_clock(now: datetime, size: int, seconds: float | None = None, bg=(6, 8, 12)) -> Image.Image:
-    """The clock as an RGB square. seconds: where the red second hand is (None: no second hand).
+    """The clock as an RGB square (bg None: RGBA, transparent around the dial). seconds: where the red second hand is (None: no second hand).
     Like a railway clock the minute hand moves once a minute; see second_angle for the sweep."""
     face = _station_face(size, bg).copy()
     S = size * SS
@@ -110,9 +111,16 @@ def second_angle(now: datetime) -> float:
 
 
 def analog_clock(img: Image.Image, now: datetime, cx: int, cy: int, size: int) -> None:
-    img.paste(station_clock(now, size, second_angle(now), img.getpixel((int(cx), int(cy - size / 2 + 1)))),
-              (int(cx - size / 2), int(cy - size / 2)))
-    img.info["clock"] = (int(cx - size / 2), int(cy - size / 2), size)
+    """The clock on the page. On a background photo it is drawn with transparent corners, and the agent's
+    second-hand overlay too (img.info["clock"][3])."""
+    x, y = int(cx - size / 2), int(cy - size / 2)
+    if img.info.get("photo"):
+        face = station_clock(now, size, second_angle(now), None)
+        img.paste(face, (x, y), face)
+    else:
+        img.paste(station_clock(now, size, second_angle(now), img.getpixel((int(cx), int(cy - size / 2 + 1)))),
+                  (x, y))
+    img.info["clock"] = (x, y, size, bool(img.info.get("photo")))
 
 
 # ---------------------------------------------------------------- weather icon
@@ -498,12 +506,32 @@ SEP = (28, 34, 42)
 
 def ring(p: Painter, cx, cy, r, frac, colour, width=22) -> None:
     """A 270-degree gauge, open at the bottom."""
+    if p.meters is not None:
+        p.meters.append(("ring", cx, cy, r, frac, colour, width))
     box = (cx - r, cy - r, cx + r, cy + r)
     p.d.arc(box, 135, 405, fill=TRACK, width=width)
     if frac and frac > 0:
         p.d.arc(box, 135, 135 + 270 * min(1.0, frac), fill=colour, width=width)
 
 
+def animated(fn):
+    """The bars and rings fn draws are listed in img.info["meters"] = (fn's name, [...]): when that page
+    or tile comes on screen the agent makes them grow and shine once (meters.py)."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrap(p: Painter, *a, **k):
+        p.meters = []
+        try:
+            return fn(p, *a, **k)
+        finally:
+            m, p.meters = p.meters, None
+            if m:
+                p.img.info["meters"] = (fn.__name__, m)
+    return wrap
+
+
+@animated
 def homelab_page(p: Painter, lab: dict, now: datetime, w: int, h: int) -> None:
     """Status ring | the systems tiles (2 x 5) | the backups lines: display3's systems + backups pages."""
     systems = lab.get("systems") or []
@@ -606,6 +634,7 @@ def _count(n) -> str:
     return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.1f}k" if n >= 1e3 else f"{n:.0f}"
 
 
+@animated
 def nas_page(p: Painter, lab: dict, w: int, h: int) -> None:
     """Pools | shares (2 columns) | disk temperatures."""
     pools, shares, disks = lab.get("pools") or [], lab.get("shares") or [], lab.get("disks") or []
@@ -630,6 +659,7 @@ def nas_page(p: Painter, lab: dict, w: int, h: int) -> None:
         p.text((x + 140, y), f"{d.get('temp')}°", 22, temp_colour(d.get("temp")), bold=True, anchor="ra")
 
 
+@animated
 def backups_page(p: Painter, lab: dict, w: int, h: int) -> None:
     """Jobs ring | the jobs (3 columns) | backup disks."""
     jobs, disks = lab.get("jobs") or [], lab.get("bkdisks") or []
@@ -695,12 +725,15 @@ def weather_scene(p: Painter, wx: dict, now: datetime, x, y, w, h, kind: str, ou
         size = min(150, h - 60)
         _tile_weather_text(pf, wx, w, h, size)
         icon = (18, (h - size) // 2, size)
+    if outside is None:                            # a background photo: the corners show the page under the card
+        outside = p.img.crop((x, y, x + w, y + h))
     spec = scenes.Spec(wx.get("cond", ""), bool(wx.get("night")), x, y, w, h, fg, icon, 18, outside)
     p.img.paste(scenes.frames(spec, only=0)[0], (x, y))
     if animate:
         p.img.info["scene"] = spec
 
 
+@animated
 def tile_nas(p: Painter, lab: dict, x, y, w, h) -> None:
     pools, disks = lab.get("pools") or [], lab.get("disks") or []
     p.text((x, y), "NAS POOLS", 20, GREY, bold=True)
@@ -714,12 +747,14 @@ def tile_nas(p: Painter, lab: dict, x, y, w, h) -> None:
         p.text((x + w, ry + 4), f"avg {sum(t) / len(t):.0f}°C  ·  max {hot}°C", 22, temp_colour(hot), anchor="ra")
 
 
+@animated
 def tile_shares(p: Painter, lab: dict, x, y, w, h) -> None:
     shares = sorted(lab.get("shares") or [], key=lambda s: -(s.get("used") or 0))
     p.text((x, y), "NAS SHARES  largest", 20, GREY, bold=True)
     _share_rows(p, shares, lab.get("pools") or [], x, y + 38, w, max(1, (h - 38) // 38), pitch=38, fs=21)
 
 
+@animated
 def tile_backups(p: Painter, lab: dict, x, y, w, h) -> None:
     head, when, c = _jobs_line(lab)
     p.text((x, y), "BACKUPS", 20, GREY, bold=True)

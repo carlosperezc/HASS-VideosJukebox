@@ -6,8 +6,10 @@ The photos are display3's backgrounds (lcd_notifier assets/bg/bg_w_*.png). They 
 repo: install.sh does not ship them. Put them in /usr/local/share/mvpi/weather (or $MVPI_WEATHER_BG);
 without them a plain sky gradient is used.
 
-A scene is FRAMES pictures that loop without a jump; the agent works them out once (a second or two
-on a Pi 2) and then only hands them to mpv, FPS a second, as their own overlay.
+A scene is two layers. Underneath, the photo made wider than the card (strip()), which the agent slides
+slowly left and right by only changing where mpv starts reading it: no drawing at all. On top, FRAMES
+transparent pictures (the weather, the text, the icon, the rounded corners) that loop without a jump;
+the agent works them out once (a second or two on a Pi 2) and hands them to mpv FPS times a second.
 """
 from __future__ import annotations
 
@@ -59,12 +61,20 @@ class Spec:
     fg: Image.Image | None = None
     icon: tuple | None = None
     radius: int = 18
-    outside: tuple = (0, 0, 0)
+    outside: object = (0, 0, 0)  # around the rounded card: a colour, or the page under it (RGB w x h, a photo)
     key: tuple = field(default=(), compare=False)
 
     def __post_init__(self):
         fgk = hash(self.fg.tobytes()) if self.fg is not None else 0
-        self.key = (self.cond, self.night, self.x, self.y, self.w, self.h, fgk, self.icon, self.radius, self.outside)
+        ok = hash(self.outside.tobytes()) if isinstance(self.outside, Image.Image) else self.outside
+        self.key = (self.cond, self.night, self.x, self.y, self.w, self.h, fgk, self.icon, self.radius, ok)
+
+    def around(self) -> Image.Image:
+        """What shows in the card's corners: the colour, or the page under the card."""
+        if isinstance(self.outside, Image.Image):
+            return self.outside.convert("RGB").resize((self.w, self.h)) if self.outside.size != (self.w, self.h) \
+                else self.outside.convert("RGB")
+        return Image.new("RGB", (self.w, self.h), tuple(self.outside))
 
 
 def scene_for(cond: str, night: bool) -> tuple[str, tuple]:
@@ -84,6 +94,8 @@ def _photo_path(name: str) -> str | None:
 
 
 PAD = 14                                            # pan margin, each side
+SLIDE = 1.6                                         # the sliding photo is at least this many cards wide
+SLIDE_SPEED = 4                                     # its average speed, pixels a second (slow: it turns rarely)
 
 
 @lru_cache(maxsize=6)
@@ -103,6 +115,37 @@ def _backdrop(name: str, w: int, h: int, night: bool) -> Image.Image:
         k = yy / max(1, H - 1)
         g.putpixel((0, yy), tuple(int(top[i] + (bot[i] - top[i]) * k) for i in range(3)))
     return g.resize((W, H))
+
+
+@lru_cache(maxsize=4)
+def _strip(name: str, w: int, h: int, night: bool) -> Image.Image:
+    """The photo scaled to exactly h high and at least SLIDE * w wide (its middle 3 w at most); or the
+    sky gradient."""
+    f = _photo_path(name)
+    W = math.ceil(w * SLIDE)
+    if f:
+        im = Image.open(f).convert("RGB")
+        s = max(h / im.height, W / im.width)
+        im = im.resize((math.ceil(im.width * s), math.ceil(im.height * s)), Image.Resampling.BICUBIC)
+        t = (im.height - h) // 2
+        cw = min(im.width, 3 * w)
+        l = (im.width - cw) // 2
+        return im.crop((l, t, l + cw, t + h))
+    return _backdrop(name, W - 2 * PAD, h - 2 * PAD, night)
+
+
+def strip(spec: "Spec") -> Image.Image:
+    """The wide photo the agent slides under the scene's frames."""
+    name, _ = scene_for(spec.cond, spec.night)
+    return _strip(name, spec.w, spec.h, spec.night)
+
+
+def slide_x(travel: int, now: float) -> int:
+    """Where the card's window starts on the strip at time `now`: slowly there and back, easing at the ends."""
+    if travel <= 0:
+        return 0
+    period = 2 * travel / SLIDE_SPEED
+    return round(travel * (1 - math.cos(_tau((now % period) / period))) / 2)
 
 
 def _tau(t):
@@ -219,8 +262,9 @@ def _shadow(fg: Image.Image) -> Image.Image:
     return sh
 
 
-def frames(spec: Spec, n: int = FRAMES, only: int | None = None) -> list[Image.Image]:
-    """The scene's pictures (RGB, w x h), or just picture `only`."""
+def frames(spec: Spec, n: int = FRAMES, only: int | None = None, layer: bool = False) -> list[Image.Image]:
+    """The scene's pictures (RGB, w x h), or just picture `only`. With layer=True: without the photo,
+    transparent (RGBA), to go over the sliding strip()."""
     from .gadgets import ANIM_FRAMES, weather_icon
     name, fx = scene_for(spec.cond, spec.night)
     w, h = spec.w, spec.h
@@ -239,21 +283,31 @@ def frames(spec: Spec, n: int = FRAMES, only: int | None = None) -> list[Image.I
         t = i / n
         ox = PAD + amp * math.sin(_tau(t))
         oy = PAD + amp * 0.45 * math.cos(_tau(t))
-        fr = bd.crop((int(ox), int(oy), int(ox) + w, int(oy) + h)).convert("RGBA")
+        if layer:
+            fr = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        else:
+            fr = bd.crop((int(ox), int(oy), int(ox) + w, int(oy) + h)).convert("RGBA")
         lay = eff.draw(t)
         if lay is not None:
             fr.alpha_composite(lay)
         if "flash" in fx and _flash(i):
-            fr = Image.blend(fr, Image.new("RGBA", (w, h), (215, 215, 255, 255)), _flash(i))
+            fr.alpha_composite(Image.new("RGBA", (w, h), (215, 215, 255, int(255 * _flash(i)))))
         if top is not None:
             fr.alpha_composite(top)
         if spec.icon:
             ix, iy, sz = spec.icon
             pic = weather_icon(spec.cond, sz, spec.night, i % ANIM_FRAMES)
             fr.alpha_composite(pic.convert("RGBA"), (int(ix), int(iy)))
+        if layer:
+            if mask is not None:                    # the corners: what is around the card, opaque
+                corners = spec.around().convert("RGBA")
+                corners.putalpha(mask.point(lambda v: 255 - v))
+                fr.alpha_composite(corners)
+            out.append(fr)
+            continue
         fr = fr.convert("RGB")
         if mask is not None:
-            base = Image.new("RGB", (w, h), spec.outside)
+            base = spec.around()
             base.paste(fr, (0, 0), mask)
             fr = base
         out.append(fr)

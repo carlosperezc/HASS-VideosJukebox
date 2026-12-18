@@ -79,6 +79,20 @@ class LcdBus:
         self.group_topic = (group_topic or "").rstrip("/")   # every display's alerts (HA's text alerts)
         self.on_summary = on_summary
         self.client = None
+        self.extra: list[tuple[str, Callable[[str, bytes], None]]] = []   # (topic prefix, handler): other users
+        self.on_connected: list[Callable[[], None]] = []                  # called after each (re)connect
+
+    def listen(self, prefix: str, handler: Callable[[str, bytes], None]) -> None:
+        """Every message under prefix (subscribed as prefix#) goes to handler(topic, payload)."""
+        self.extra.append((prefix, handler))
+
+    def publish(self, topic: str, payload: str, retain: bool = True, qos: int = 0) -> None:
+        c = self.client
+        if c is not None and c.is_connected():
+            c.publish(topic, payload, qos=qos, retain=retain)
+
+    def connected(self) -> bool:
+        return self.client is not None and self.client.is_connected()
 
     def start(self) -> None:
         import paho.mqtt.client as mqtt
@@ -120,9 +134,20 @@ class LcdBus:
         client.publish(self.announce_topic, json.dumps(announcement(self.ident, self.name, self.topic, *self.size)),
                        qos=1, retain=True)
         client.publish(self.topic + "/status", "online", qos=1, retain=True)
+        for prefix, _ in self.extra:
+            client.subscribe(prefix + "#", qos=1)
         log.info("MQTT connected, announced on %s", self.announce_topic)
+        for f in self.on_connected:
+            try:
+                f()
+            except Exception:  # noqa: BLE001
+                log.exception("MQTT on_connected")
 
     def _on_message(self, client, userdata, msg) -> None:
+        for prefix, handler in self.extra:
+            if msg.topic.startswith(prefix):
+                handler(msg.topic, msg.payload)
+                return
         if msg.topic == self.summary_topic:
             try:
                 body = json.loads(msg.payload)

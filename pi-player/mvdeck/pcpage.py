@@ -346,7 +346,7 @@ def key_label(fonts: Fonts, label: str, sub: str, on: bool, dim: bool, icon: str
             return img
         except OSError:
             pass
-    img = ui.key_text(fonts, label, sub, on=False, dim=dim)
+    img = ui.key_text(fonts, label, sub, on=False, dim=dim).copy()      # (the cached key is shared)
     if on and not dim:
         d = ImageDraw.Draw(img)
         d.rounded_rectangle((4, 4, ui.KEY - 5, ui.KEY - 5), 16, outline=AMBER, width=4)

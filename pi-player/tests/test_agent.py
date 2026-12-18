@@ -396,7 +396,32 @@ def test_storage_tiles_and_pages(tmp_path):
         img = render("music", PanelData(music={"title": "x"}, wx=agent.wx, homelab=lab, tile=tile), Fonts(), (1920, 462))
         assert ("scene" in img.info) == (tile == "weather")
     for page in (3, 4):
-        render("idle", PanelData(homelab=lab, page=page), Fonts(), (1920, 462))
+        img = render("idle", PanelData(homelab=lab, page=page), Fonts(), (1920, 462))
+        assert img.info["meters"][0] == ("nas_page" if page == 3 else "backups_page")
+        assert "meters" not in render("idle", PanelData(homelab=lab, page=page, toast=("a", "b")), Fonts(),
+                                      (1920, 462)).info
+
+
+def test_meters_grow_then_match_the_panel(tmp_path):
+    from mvpi import meters
+    from mvpi.panel import Fonts, PanelData, render
+    lab = {"pools": [{"name": "tank", "pct": 74, "free": 7700, "ok": True}],
+           "jobs": [{"name": "media", "files": 3, "gb": 1.0, "last": 1797000000}],
+           "bkdisks": [{"name": "4tb_a", "used": 60, "free": 21}]}
+    for tile in ("nas", "backups"):
+        img = render("music", PanelData(music={"title": "x"}, homelab=lab, tile=tile), Fonts(), (1920, 462))
+        name, lst = img.info["meters"]
+        bx = meters.box(lst, img.size)
+        base = img.crop(bx)
+        assert meters.frame(base, lst, bx[:2], meters.DONE_S).tobytes() == base.tobytes()   # ends as drawn
+        assert meters.frame(base, lst, bx[:2], 0).tobytes() != base.tobytes()               # starts empty
+        assert meters.frame(base, lst, bx[:2], meters.GROW_S + 0.5).tobytes() != base.tobytes()  # shines
+    agent = Agent(Config(shm_dir=str(tmp_path)), mpv=FakeMpv())
+    first = asyncio.run(agent._meters_for(img, 0))
+    assert first is not None and agent._meters
+    assert asyncio.run(agent._meters_for(img, 0)) is None and agent._meters      # same tile: carries on
+    agent._meters = None
+    assert asyncio.run(agent._meters_for(img, 0)) is None and agent._meters is None   # done: stays still
 
 
 def test_weather_scene_frames(tmp_path):
@@ -408,12 +433,37 @@ def test_weather_scene_frames(tmp_path):
     assert len(frames) == scenes.FRAMES and frames[0].size == (spec.w, spec.h)
     assert frames[0].tobytes() != frames[5].tobytes()          # it moves
     agent = Agent(Config(shm_dir=str(tmp_path), rotate=90), mpv=FakeMpv())
-    key, out = agent._scene_prepare(spec)
-    raw, x, y, w, h = out[0]
+    key, sd = agent._scene_prepare(spec)
+    raw, x, y, w, h = sd["frames"][0]
     assert key == spec.key and (w, h) == (spec.h, spec.w) and len(raw) == w * h * 4
+    assert sd["bw"] >= spec.w * scenes.SLIDE and len(sd["strip"]) == sd["bw"] * spec.h * 4
+    layer = scenes.frames(spec, only=0, layer=True)[0]
+    assert layer.mode == "RGBA" and layer.getpixel((0, 0))[3] == 255     # corner: opaque
+    assert layer.getpixel((spec.w // 2, spec.h - 30))[3] < 255           # middle: the photo shows through
+    # the photo slides there and back, never out of the strip
+    xs = [scenes.slide_x(300, t) for t in range(0, 200, 3)]
+    assert min(xs) >= 0 and max(xs) <= 300 and max(xs) > 290 and min(xs) < 10
+    assert scenes.slide_x(0, 5) == 0
     # a notification on screen: no animation (it would cover the banner)
     img = render("idle", PanelData(wx={"cond": "rainy", "temp": 4}, toast=("Door", "open")), Fonts(), (1920, 462))
     assert "scene" not in img.info
+
+
+def test_strip_view_matches_crop():
+    """mpv reads the window at offset/stride from the turned strip: it must be the turned crop."""
+    from PIL import Image
+    from mvpi.agent import rotate_box, strip_view
+    from mvpi.panel import bgra
+    bw, w, h, ox = 23, 9, 5, 7
+    st = Image.new("RGB", (bw, h))
+    st.putdata([(i % 251, i // 251, 7) for i in range(bw * h)])
+    for rot in (0, 90, 180, 270):
+        turned = bgra(rotate_box(st, 0, 0, 1920, 462, rot)[0])
+        want = bgra(rotate_box(st.crop((ox, 0, ox + w, h)), 0, 0, 1920, 462, rot)[0])
+        off, stride = strip_view(bw, w, h, ox, rot)
+        ww, hh = (h, w) if rot in (90, 270) else (w, h)
+        got = b"".join(turned[off + r * stride: off + r * stride + ww * 4] for r in range(hh))
+        assert got == want, rot
 
 
 def test_station_clock():
@@ -426,3 +476,71 @@ def test_station_clock():
     assert station_clock(datetime(2026, 1, 1, 10, 9), 250, 90).size == (250, 250)
     assert "clock" in render("idle", PanelData(), Fonts(), (1920, 462)).info
     assert "clock" not in render("idle", PanelData(toast=("a", "b")), Fonts(), (1920, 462)).info
+
+
+def test_home_assistant_media_player(tmp_path):
+    from mvpi.hamedia import MediaPlayer, parse_command
+
+    class Bus:
+        topic = "lcd/bar"
+
+        def __init__(self):
+            self.pub = []
+
+        def publish(self, topic, payload, retain=True, qos=0):
+            self.pub.append((topic, payload))
+
+        def connected(self):
+            return True
+
+    mp = MediaPlayer("bar", "Bar screen video", "lcd/bar/status")
+    d = mp.discovery()
+    assert mp.config_topic == "homeassistant/media_player/mvpi/bar_video/config"
+    assert d["availability"]["topic"] == "lcd/bar/status" and d["command_next_topic"] == "mvpi/bar/media/cmd/next"
+    assert parse_command(mp.cmd_prefix(), "mvpi/bar/media/cmd/volume", b"0.4") == ("volume", 0.4)
+    assert parse_command(mp.cmd_prefix(), "mvpi/bar/media/cmd/mute", b"mute") == ("mute", True)
+    assert parse_command(mp.cmd_prefix(), "mvpi/bar/media/cmd/playmedia",
+                         b'{"media_type": "music", "media_id": "http://ha/tts.mp3"}') == ("playmedia", "http://ha/tts.mp3")
+    assert parse_command(mp.cmd_prefix(), "mvpi/bar/media/cmd/bogus", b"") is None
+
+    agent = Agent(Config(shm_dir=str(tmp_path)), mpv=FakeMpv())
+    agent.bus, agent.media = Bus(), mp
+    agent.mpv.props.update(volume=80, mute=False)
+    agent.current = {"id": 1, "meta": {"title": "Song", "artist": "Band", "mix": "80s", "duration": 200}, "entry": 1}
+    agent.frame, agent.frame_n = b"\xff\xd8jpeg", 1
+
+    async def go():
+        snap = await agent._media_snapshot()
+        first = dict(mp.updates(snap, 100.0, force=True))
+        assert first["mvpi/bar/media/state"] == "playing" and first["mvpi/bar/media/title"] == "Song"
+        assert first["mvpi/bar/media/volume"] == "0.80" and first["mvpi/bar/media/albumart"]
+        assert first["mvpi/bar/media/position"] == "0"
+        assert mp.updates(snap, 101.0) == []                         # nothing changed: nothing sent
+        assert "mvpi/bar/media/position" in dict(mp.updates(snap, 111.0))   # every 10 s while playing
+        await agent._media_do("pause", None)
+        await agent._media_do("next", None)
+        await agent._media_do("volume", 0.5)
+        agent.current = None
+        idle = dict(mp.updates(await agent._media_snapshot(), 120.0))
+        assert idle["mvpi/bar/media/state"] == "idle" and idle["mvpi/bar/media/albumart"] == ""
+    asyncio.run(go())
+    assert ("set", "pause", True) in agent.mpv.cmds and ("set", "volume", 50) in agent.mpv.cmds
+    assert ("mvjukebox/cmd", "next") in agent.bus.pub
+
+def test_page_backgrounds(tmp_path):
+    """The full-width idle pages take their photo from the config; a missing file: the plain colour."""
+    from PIL import Image
+    from mvpi.panel import Fonts, PanelData, render
+    photo = tmp_path / "nas.png"
+    Image.new("RGB", (480, 320), (200, 40, 40)).save(photo)
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(f"backgrounds: {{nas: {photo.as_posix()}, backups: {tmp_path.as_posix()}/none.png, dim: 0.5}}\n",
+                   encoding="utf-8")
+    bgs = Config.load(str(cfg)).backgrounds
+    assert bgs["dim"] == 0.5
+    lab = {"pools": [{"name": "tank", "pct": 50, "free": 1000}], "jobs": [{"name": "a", "files": 1, "gb": 1}]}
+    nas = render("idle", PanelData(homelab=lab, page=3, backgrounds=bgs), Fonts(), (1920, 480))
+    r, g, b = nas.getpixel((1900, 470))
+    assert r > 90 and r > g + 40                   # the red photo, half dimmed
+    bk = render("idle", PanelData(homelab=lab, page=4, backgrounds=bgs), Fonts(), (1920, 480))
+    assert bk.getpixel((1900, 470)) == (6, 8, 12)
