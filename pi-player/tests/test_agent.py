@@ -72,7 +72,7 @@ def test_ha_parsing():
           "sensor.h_disk_c": {"state": "70", "attributes": {"mount": "C:", "label": "WIN", "free_gb": 10}}}
     pc = ha.pc_from_states(st, "sensor.h_", ["c", "d"])
     assert pc["cpu"] == 12.5 and pc["ram_used"] == 8 and pc["disks"] == [
-        {"mount": "C:", "label": "WIN", "used": 70.0, "free": 10}]
+        {"mount": "C:", "label": "WIN", "used": 70.0, "free": 10, "total": None}]
     assert ha.pc_from_states({"sensor.h_cpu": {"state": "unavailable"}}, "sensor.h_", []) is None
     m = ha.music_from_state({"state": "paused", "attributes": {"media_title": "T", "media_position": 30,
                                                                "media_duration": 100}})
@@ -257,7 +257,7 @@ def test_pc_sensors_named_after_their_display_names_are_found():
                                                                               "free_gb": 283.5}}}
     pc = ha.pc_from_states(st, "sensor.h_", ["c"], ids)
     assert pc["down"] == 541 and pc["up"] == 20 and pc["top_cpu"][0]["name"] == "a"
-    assert pc["disks"] == [{"mount": "C:", "label": "WINDOWS", "used": 69.5, "free": 283.5}]
+    assert pc["disks"] == [{"mount": "C:", "label": "WINDOWS", "used": 69.5, "free": 283.5, "total": None}]
 
 
 def test_gadget_idle_layout_draws_with_and_without_data():
