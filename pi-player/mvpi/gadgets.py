@@ -1,11 +1,10 @@
-"""Desktop-gadget style blocks for the info panel: analog clock, weather, month calendar, PC meter.
+"""Desktop-gadget style blocks for the info panel: analog clock, weather, network meter, PC.
 
 Shapes are drawn 3x larger and scaled down, so circles and hands come out smooth. Faces and icons
 are cached, since the panel is redrawn every few seconds on a Pi 2.
 """
 from __future__ import annotations
 
-import calendar
 import math
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -250,34 +249,6 @@ def weather_block(p: Painter, wx: dict | None, now: datetime, x, y, w, h) -> Non
     p.text((x + 2, y + h - 22), "Moon: " + name, 21, (90, 212, 232), width=w)
 
 
-def calendar_block(p: Painter, now: datetime, x, y, w, h) -> None:
-    p.text((x + w / 2, y + 4), now.strftime("%B %Y"), 28, TEXT, bold=True, anchor="ma")
-    cols = 7
-    cw = w / cols
-    letters = "SMTWTFS"
-    tints = [(120, 200, 110), (150, 230, 110), (200, 190, 120), (130, 220, 140), (190, 190, 110),
-             (255, 120, 60), (150, 220, 160)]
-    hy = y + 48
-    for i, ch in enumerate(letters):
-        bx = x + i * cw
-        p.d.rounded_rectangle((bx + 4, hy, bx + cw - 4, hy + 38), 4, fill=(86, 84, 80))
-        p.text((bx + cw / 2, hy + 19), ch, 24, tints[i], bold=True, anchor="mm")
-    weeks = calendar.Calendar(firstweekday=6).monthdatescalendar(now.year, now.month)
-    top = hy + 50
-    rh = min(46, (y + h - top) / max(5, len(weeks)))
-    for r, week in enumerate(weeks):
-        for c, day in enumerate(week):
-            cx, cy = x + c * cw + cw / 2, top + r * rh + rh / 2
-            if day == now.date():
-                p.d.rounded_rectangle((cx - cw / 2 + 6, cy - rh / 2 + 2, cx + cw / 2 - 6, cy + rh / 2 - 2), 4,
-                                      fill=ORANGE)
-                p.text((cx, cy), str(day.day), 25, (255, 255, 255), bold=True, anchor="mm")
-            elif day.month != now.month:
-                p.text((cx, cy), str(day.day), 21, (88, 96, 108), anchor="mm")
-            else:
-                p.text((cx, cy), str(day.day), 25, (190, 214, 255) if c in (0, 6) else TEXT, anchor="mm")
-
-
 def big_date(p: Painter, now: datetime, cx, y) -> None:
     p.text((cx, y), now.strftime("%A"), 26, GREY, anchor="ma")
     p.text((cx, y + 30), now.strftime("%H:%M"), 64, TEXT, bold=True, anchor="ma")
@@ -308,33 +279,46 @@ def net_graph(p: Painter, hist: list, x, y, w, h) -> float:
     return peak
 
 
-def pc_meter(p: Painter, pc: dict | None, hist: list, name: str, x, y, w, h) -> None:
+def net_meter(p: Painter, pc: dict | None, hist: list, x, y, w, h) -> None:
+    """Network: current speeds, the peak, and a graph of the last minutes."""
+    p.text((x, y), "Network", 30, TEXT, bold=True)
+    if not pc:
+        p.text((x, y + 44), "PC is off", 24, DIM)
+        return
+    p.text((x, y + 48), "↓ " + fmt_rate(pc.get("down")), 30, DOWN_C, bold=True)
+    p.text((x + w, y + 48), "↑ " + fmt_rate(pc.get("up")), 30, UP_C, bold=True, anchor="ra")
+    gy = y + 100
+    peak = net_graph(p, hist, x, gy, w, h - (gy - y) - 34)
+    p.text((x, y + h - 24), "Peak " + fmt_rate(peak), 20, LIME)
+    p.text((x + w, y + h - 24), "last %d min" % max(1, round(len(hist) * 5 / 60)), 18, GREY, anchor="ra")
+
+
+def pc_summary(p: Painter, pc: dict | None, name: str, x, y, w, h) -> None:
+    """CPU, RAM and the disks, one colour per line."""
     p.text((x, y), name, 30, TEXT, bold=True)
     if not pc:
         p.text((x, y + 44), "is off", 24, DIM)
         return
-    ry = y + 48
+    ry = y + 50
     for i, (label, val, extra) in enumerate((
-            ("CPU", pc.get("cpu"), ""),
+            ("CPU", pc.get("cpu"), ("  %s MHz" % _n(pc.get("freq"))) if pc.get("freq") else ""),
             ("RAM", pc.get("ram"), ("  %.1f / %.0f GB" % (pc["ram_used"], pc["ram_total"]))
              if pc.get("ram_used") is not None and pc.get("ram_total") else ""))):
         col = RAINBOW[i]
-        p.text((x, ry), "%s: %s%%%s" % (label, _n(val), extra), 22, col, width=w - 10)
+        p.text((x, ry), label + extra, 22, col, width=w - 80)
+        p.text((x + w, ry), "%s%%" % _n(val), 22, level(val), bold=True, anchor="ra")
         p.bar(x, ry + 30, w, 8, (val or 0) / 100, level(val), track=TRACK)
-        ry += 48
-    peak = net_graph(p, hist, x, ry + 40, w, 96)
-    p.text((x, ry + 4), "↓ " + fmt_rate(pc.get("down")), 22, DOWN_C)
-    p.text((x + w * 0.42, ry + 4), "↑ " + fmt_rate(pc.get("up")), 22, UP_C)
-    p.text((x + w, ry + 6), "Peak " + fmt_rate(peak), 18, GREY, anchor="ra")
-    dy = ry + 148
+        ry += 50
+    dy = ry + 8
     disks = [dk for dk in pc.get("disks") or [] if dk.get("used") is not None]
-    rows = max(1, int((y + h - dy) // 27))
+    rows = max(1, int((y + h - dy) // 46))
     for i, dk in enumerate(disks[:rows]):
         col = RAINBOW[(i + 3) % len(RAINBOW)]
+        yy = dy + i * 46
         label = ("%s %s" % (dk.get("mount", ""), dk.get("label", ""))).strip()
-        p.text((x, dy + i * 27), label, 20, col, width=w * 0.55)
-        free = dk.get("free")
-        p.text((x + w, dy + i * 27), ("%s GB free · %s%%" % (_n(free), _n(dk.get("used")))), 20, col, anchor="ra")
+        p.text((x, yy), label, 20, col, width=w * 0.5)
+        p.text((x + w, yy), "%s GB free · %s%%" % (_n(dk.get("free")), _n(dk.get("used"))), 20, col, anchor="ra")
+        p.bar(x, yy + 27, w, 6, (dk.get("used") or 0) / 100, col, track=TRACK)
 
 
 # ---------------------------------------------------------------- PC page

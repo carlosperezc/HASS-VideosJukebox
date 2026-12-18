@@ -253,7 +253,7 @@ def toast(p: Painter, data: PanelData, w):
 # ---------------------------------------------------------------- layouts
 
 def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -> Image.Image:
-    """Desktop-gadget style: analog clock and date | weather | month calendar | PC meter."""
+    """Desktop-gadget style: analog clock and date | weather | network | PC; or the PC details page."""
     from . import gadgets as g
     w, h = size
     img = Image.new("RGB", size, (6, 8, 12))
@@ -269,8 +269,8 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
     for sx in (400, 925, 1395):
         p.d.line((sx, 30, sx, h - 30), fill=sep, width=1)
     g.weather_block(p, data.wx, data.now, 430, 18, 465, h - 36)
-    g.calendar_block(p, data.now, 950, 22, 420, h - 44)
-    g.pc_meter(p, data.pc, data.net, pc_name, 1420, 20, w - 1450, h - 40)
+    g.net_meter(p, data.pc, data.net, 950, 20, 420, h - 40)
+    g.pc_summary(p, data.pc, pc_name, 1420, 20, w - 1450, h - 40)
     toast(p, data, w)
     return img
 
