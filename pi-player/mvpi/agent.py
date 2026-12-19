@@ -28,6 +28,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from mvpi import ha as hamod
 from mvpi.lcdbus import LcdBus
 from mvpi.mpv import Mpv, MpvError
+from mvpi import panel as panelmod
 from mvpi.panel import WEATHER_ICONS, Fonts, PanelData, bgra, render
 
 log = logging.getLogger("mvpi")
@@ -38,6 +39,8 @@ CLOCK_FPS = 5
 SCENE_BG = 3                     # overlay id of the weather scene's sliding photo (scenes.py) ...
 SCENE = 5                        # ... and of its animated weather, text and icon, drawn over it
 METER = 6                        # overlay id of the storage bars and rings coming in (meters.py)
+BEZEL = (7, 8, 9, 10)            # overlay ids of the rounded frame over the video's edges: top, bottom, left, right
+BEZEL_MARGIN, BEZEL_RADIUS = 12, 22   # same as the panel's glass cards
 SLIDE_FPS = 16                   # how often the photo moves on (it only costs mpv a new read offset)
 ANIM_FPS = 6                     # the weather icon of a notification
 
@@ -83,6 +86,7 @@ class Config:
     height: int = 462
     video_width: int = 820          # left part of the screen used by videos (16:9 at full height)
     video_stretch: bool = False     # fill the whole video area, ignoring the video's proportions
+    video_bezel: bool = True        # the video in a rounded frame cut from the background, like the panel's cards
     rotate: int = 0                 # 90/180/270: turn everything clockwise (a portrait panel mounted sideways)
     mpv_args: list[str] = field(default_factory=lambda: [
         "mpv", "--vo=gpu", "--gpu-context=drm", "--hwdec=v4l2m2m-copy,auto-safe", "--fullscreen",
@@ -318,6 +322,29 @@ class Agent:
                 await self.mpv.set("video-margin-ratio-" + side, round(right, 4) if side == margin_side(self.cfg.rotate) else 0.0)
         self._shown = None
         await self.draw_panel()
+        await self.show_bezel(mode == "video" and self.cfg.video_bezel)
+
+    async def show_bezel(self, on: bool) -> None:
+        """The rounded frame over the video's edges, as four strips (top, bottom, left, right): mpv then
+        blends only the edges, not a layer the size of the video. Drawn once per switch to video."""
+        if not on:
+            if getattr(self, "_bezel", False):
+                for oid in BEZEL:
+                    with contextlib.suppress(MpvError):
+                        await self.mpv.command("overlay-remove", oid)
+                self._bezel = False
+            return
+        try:
+            vw, h = self.cfg.video_width, self.cfg.height
+            img = await asyncio.to_thread(panelmod.video_bezel, await self.panel_data(), (vw, h),
+                                          BEZEL_MARGIN, BEZEL_RADIUS)
+            t = BEZEL_MARGIN + BEZEL_RADIUS
+            boxes = [(0, 0, vw, t), (0, h - t, vw, h), (0, t, t, h - t), (vw - t, t, vw, h - t)]
+            for oid, b in zip(BEZEL, boxes):
+                await self.show_overlay(oid, img.crop(b), b[0], b[1])
+            self._bezel = True
+        except Exception:  # noqa: BLE001
+            log.exception("video bezel")
 
     def panel_box(self) -> tuple[int, int, int]:
         """x, width, height of the panel for the current mode."""
@@ -335,6 +362,7 @@ class Agent:
                          weather=self.weather, wx=self.wx, net=list(self.net),
                          cpu_hist=list(self.cpu_hist), page=self.idle_page(), homelab=self.fresh_homelab(), tile=self.music_tile(),
                          printer=self.printer, backgrounds=self.cfg.backgrounds or {},
+                         span=(self.cfg.width, self.cfg.video_width),
                          notes=[n for n in self.notes if time.time() - n["at"] < 3600][::-1])
 
     def fresh_homelab(self) -> dict | None:
@@ -694,7 +722,8 @@ class Agent:
             img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))), Image.LANCZOS)
         if self._caption_task:
             self._caption_task.cancel()
-        await self.show_overlay(CAPTION, img, 16, h - img.height - 16)
+        inset = 16 + (BEZEL_MARGIN if self.cfg.video_bezel else 0)   # inside the bezel's opening
+        await self.show_overlay(CAPTION, img, inset, h - img.height - inset)
         self._caption_task = asyncio.create_task(self._remove_caption(float(body.get("seconds") or 5)))
 
     async def _remove_caption(self, after: float) -> None:

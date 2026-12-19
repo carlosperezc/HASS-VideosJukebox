@@ -544,3 +544,27 @@ def test_page_backgrounds(tmp_path):
     assert r > 90 and r > g + 40                   # the red photo, half dimmed
     bk = render("idle", PanelData(homelab=lab, page=4, backgrounds=bgs), Fonts(), (1920, 480))
     assert bk.getpixel((1900, 470)) == (6, 8, 12)
+
+
+def test_video_bezel(tmp_path):
+    """Video mode: one photo across the screen; the bezel is opaque outside its rounded opening and
+    clear inside, and the panel is the photo's right half."""
+    from PIL import Image
+    from mvpi.panel import Fonts, PanelData, render, video_bezel
+    photo = tmp_path / "video.png"
+    img = Image.new("RGB", (1920, 480), (200, 40, 40))
+    img.paste((40, 40, 200), (960, 0, 1920, 480))            # left red, right blue
+    img.save(photo)
+    data = PanelData(backgrounds={"video": photo.as_posix(), "glass": 0}, span=(1920, 960),
+                     video={"artist": "A", "title": "T"})
+    bz = video_bezel(data, (960, 480))
+    assert bz.size == (960, 480)
+    assert bz.getpixel((2, 2))[3] == 255                       # the corner: the photo
+    assert bz.getpixel((480, 240))[3] == 0                     # the middle: the video shows through
+    r, g, b, _ = bz.getpixel((2, 240))
+    assert r > b                                                # the left half of the photo
+    pan = render("video", data, Fonts(), (960, 480))
+    r, g, b = pan.getpixel((950, 240))[:3]
+    assert b > r                                                # the panel: its right half
+    plain = video_bezel(PanelData(), (960, 480))
+    assert plain.getpixel((2, 2))[3] == 255 and plain.getpixel((480, 240))[3] == 0

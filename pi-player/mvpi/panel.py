@@ -75,6 +75,7 @@ class PanelData:
     homelab: dict | None = None     # lcd_notifier's summary: systems, problems, backups
     printer: dict | None = None     # the 3D printer while it prints (ha.printer_from_states)
     tile: str = "notes"             # music layout, under the clock: notes, weather, nas, shares or backups
+    span: tuple = ()                    # (screen width, video width): video mode's photo spans the whole screen
     backgrounds: dict = field(default_factory=dict)   # config "backgrounds": photo per full-width page, dim, blur
 
 
@@ -446,12 +447,66 @@ def _background(path: str, mtime: float, size: tuple, dim: float, blur: float, b
     return glass(im, GLASS_CARDS.get(page, []), shade)
 
 
+@lru_cache(maxsize=2)
+def _video_halves(path: str, mtime: float, full: tuple, vw: int, dim: float, blur: float, base: tuple,
+                  shade: float) -> tuple:
+    """Video mode: one photo across the screen, cut at the video's edge. (left: behind the video, for its
+    bezel; right: the panel's canvas with its glass card)."""
+    bg = _background(path, mtime, full, dim, blur, base)
+    w, h = full
+    return bg.crop((0, 0, vw, h)), glass(bg.crop((vw, 0, w, h)), GLASS_CARDS["video"], shade)
+
+
+def _video_photo(data: PanelData, h: int, base: tuple):
+    """Both halves of the video-mode photo, or None (no photo configured, or it cannot be read)."""
+    cfg = data.backgrounds or {}
+    path = cfg.get("video", "") or ""
+    if not (path and data.span):
+        return None
+    try:
+        return _video_halves(path, os.path.getmtime(path), (data.span[0], h), data.span[1],
+                             float(cfg.get("dim", 0.6)), float(cfg.get("blur", 2)), base,
+                             float(cfg.get("glass", 1)))
+    except (OSError, ValueError):
+        return None
+
+
+def video_bezel(data: PanelData, size: tuple, margin: int = 12, radius: int = 22) -> Image.Image:
+    """A frame over the video's edges so the picture looks set in a rounded glass card like the panel:
+    the photo behind it (else the plain colour) outside a rounded opening, a soft shadow just inside
+    the opening and the cards' thin light border. RGBA, transparent inside."""
+    w, h = size
+    halves = _video_photo(data, h, BG)
+    frame = (halves[0] if halves else Image.new("RGB", size, BG)).convert("RGBA")
+    box = (margin, margin, w - 1 - margin, h - 1 - margin)
+    hole = Image.new("L", size, 255)
+    ImageDraw.Draw(hole).rounded_rectangle(box, radius, fill=0)
+    frame.putalpha(hole)
+    from PIL import ImageChops, ImageFilter
+    shadow = Image.new("L", size, 0)
+    ImageDraw.Draw(shadow).rounded_rectangle(box, radius, outline=150, width=6)
+    shadow = ImageChops.multiply(shadow.filter(ImageFilter.GaussianBlur(4)), ImageChops.invert(hole))
+    out = Image.new("RGBA", size, (0, 0, 0, 0))
+    out.putalpha(shadow)
+    out.alpha_composite(frame)
+    line = Image.new("RGBA", size, (0, 0, 0, 0))
+    ImageDraw.Draw(line).rounded_rectangle(box, radius, outline=(255, 255, 255, 70), width=1)
+    out.alpha_composite(line)
+    return out
+
+
 def page_background(data: PanelData, size: tuple, name: str, cards: str = "", base=IDLE_BG) -> Image.Image:
     """A full-width page's canvas: the photo `name` from the config with the glass cards `cards` (default:
     name's), else the plain colour; img.info["photo"] says which. A missing or unreadable file falls back to
     the plain colour (and is tried again at the next redraw)."""
     cfg = data.backgrounds or {}
     path = cfg.get(name, "") or ""
+    if name == "video" and data.span and size[0] == data.span[0] - data.span[1]:
+        halves = _video_photo(data, size[1], base)
+        if halves:
+            img = halves[1].copy()
+            img.info["photo"] = True
+            return img
     if path:
         try:
             dim, blur = float(cfg.get("dim", 0.6)), float(cfg.get("blur", 2))

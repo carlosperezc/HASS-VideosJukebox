@@ -10,6 +10,7 @@ screen:
   height: 480
   video_width: 960                  # left part used by videos (16:9 at full height); the rest is the info panel
   video_stretch: true              # fill the video area even if the picture gets a little stretched
+  video_bezel: true                # the video in a rounded frame cut from the background (like the panel's cards)
   rotate: 270                       # the bar screen is a 480x1920 portrait panel mounted sideways: 90 or 270
 
 home_assistant:
