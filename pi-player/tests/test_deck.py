@@ -180,6 +180,24 @@ def test_volume_dial_sends_only_the_last_value(env):
     assert state["over1"]["value"] == "30%"
 
 
+def test_fast_turns_redraw_once(env):
+    """Ticks only change the value; the deck is redrawn once after them, showing the last value."""
+    ma, surf, c, _ = env
+
+    async def go():
+        await c.refresh()
+        c.draw()
+        before = surf.writes
+        strip = surf.strip
+        for _ in range(8):
+            c.dial_turn(0, 1)
+        during = surf.writes - before
+        await asyncio.sleep(0.2)
+        return during, surf.strip is not strip
+    during, redrawn = run(go())
+    assert during == 0 and redrawn
+
+
 def test_seek_dial(env):
     ma, surf, c, _ = env
 

@@ -193,11 +193,16 @@ class PiClient:
         token = self.tc.new(path, start)
         self.load_id += 1
         up_next = []
+        coming = [path]                          # measured first if it was not: used from its next play on
         for it in self.items[index + 1:index + 1 + self.up_next]:
             r = self.resolve(it)
             if r:
                 d = r[1]
                 up_next.append(f"{d['artist']} – {d['title']}" if d.get("artist") else d["title"])
+            nxt = self._local(it)
+            if nxt:
+                coming.insert(0, nxt[0])        # the next ones first: they play before this one again
+        self.tc.prepare(coming)
         await self._post("/play", {"id": self.load_id, "url": self.tc.url(token), "seek": seek,
                                    "meta": {**meta, "duration": duration, "start": start,
                                             "file": Path(path).name, "up_next": up_next}})

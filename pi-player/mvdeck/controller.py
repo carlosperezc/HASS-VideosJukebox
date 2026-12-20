@@ -318,12 +318,12 @@ class Controller:
                 c = hp.dial_turn(i, steps)
                 if c:
                     self._run(c)
-            self.draw()
+            self.draw_soon()
             return
         if i == 0 and self.vol_pc and self.pc:
             self.vol_pc_at = now
             self._run(self.pc.volume(steps))
-            self.draw()
+            self.draw_soon()
             return
         if self.vmode():
             if i == 0:
@@ -333,7 +333,7 @@ class Controller:
                 self._run(self._apply_video_volume(self.vol_target))
             else:
                 self.say("A music video is playing: keys and volume only")
-            self.draw()
+            self.draw_soon()
             return
         if i == 0:
             base = self.vol_target if self.vol_target is not None else int(self.pl.get("volume_level") or 0)
@@ -355,7 +355,7 @@ class Controller:
                 self._run(self._load_qcur(self.qcur))
         elif i == 3:
             self._run(self._scroll_lists(steps))
-        self.draw()
+        self.draw_soon()
 
     def dial_push(self, i: int, pressed: bool):
         self._touch()
@@ -719,6 +719,17 @@ class Controller:
     @staticmethod
     def _sig(img: Image.Image) -> str:
         return hashlib.md5(img.tobytes()).hexdigest()
+
+    def draw_soon(self, delay: float = 1 / 15):
+        """Redraw once shortly: a dial sends many ticks a second and each full redraw takes a while on a
+        Pi 2, so turning drew every tick in turn and the shown value fell behind the knob."""
+        if not getattr(self, "_draw_pending", False):
+            self._draw_pending = True
+            asyncio.get_running_loop().call_later(delay, self._draw_now)
+
+    def _draw_now(self):
+        self._draw_pending = False
+        self.draw()
 
     def draw(self):
         for i, img in enumerate(self.keys()):

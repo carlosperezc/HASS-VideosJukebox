@@ -190,6 +190,10 @@ class Agent:
         self._meters: dict | None = None       # the bars and rings being brought in (meters.py)
         self._meter_name: str | None = None    # which page or tile they belong to: a new one animates
         self._meter_shown = False
+        # Held while the panel changes which layers it wants and while a loop (clock, weather, bars, icon)
+        # draws its layer: a loop that had a frame under way could otherwise put back a layer the panel
+        # had just removed (the weather text then stayed over the next page).
+        self._layers = asyncio.Lock()
         self.panel_img: tuple[Image.Image, int] | None = None   # the last panel drawn, and its x (GET /panel)
         self._shown: tuple | None = None
         self._caption_task: asyncio.Task | None = None
@@ -408,36 +412,37 @@ class Agent:
             return
         img = await asyncio.to_thread(render, self.mode, data, self.fonts, (w, h), self.cfg.pc_name)
         first = await self._meters_for(img, x)
-        await self.show_overlay(PANEL, img, x, 0)
-        if first is not None:                  # straight over it, so the full bars do not flash first
-            await self.show_overlay(METER, first, *self._meters["at"])
-            self._meter_shown = True
-        elif self._meters is None and self._meter_shown:
-            self._meter_shown = False
-            with contextlib.suppress(MpvError):
-                await self.mpv.command("overlay-remove", METER)
-        self._shown = key
-        self.panel_img = (img, x)
-        a = img.info.get("anim")
-        self._anim = (a[0], a[1], a[2] + x, a[3], a[4], a[5]) if a else None
-        self._anim_keep = bool(a and img.info.get("anim_keep"))
-        if not a and self._anim_shown:
-            await self.hide_icon()
-        self._clock = (img.info["clock"][0] + x,) + tuple(img.info["clock"][1:]) if "clock" in img.info else None
-        if self._clock is None and self._clock_shown:
-            self._clock_shown = False
-            with contextlib.suppress(MpvError):
-                await self.mpv.command("overlay-remove", CLOCK)
-        sc = img.info.get("scene")
-        if sc is not None:
-            sc.x += x
-            sc.key = sc.key + (x,)
-        self._scene = sc
-        if sc is None and self._scene_shown:
-            self._scene_shown = False
-            with contextlib.suppress(MpvError):
-                await self.mpv.command("overlay-remove", SCENE)
-                await self.mpv.command("overlay-remove", SCENE_BG)
+        async with self._layers:
+            await self.show_overlay(PANEL, img, x, 0)
+            if first is not None:                  # straight over it, so the full bars do not flash first
+                await self.show_overlay(METER, first, *self._meters["at"])
+                self._meter_shown = True
+            elif self._meters is None and self._meter_shown:
+                self._meter_shown = False
+                with contextlib.suppress(MpvError):
+                    await self.mpv.command("overlay-remove", METER)
+            self._shown = key
+            self.panel_img = (img, x)
+            a = img.info.get("anim")
+            self._anim = (a[0], a[1], a[2] + x, a[3], a[4], a[5]) if a else None
+            self._anim_keep = bool(a and img.info.get("anim_keep"))
+            if not a and self._anim_shown:
+                await self.hide_icon()
+            self._clock = (img.info["clock"][0] + x,) + tuple(img.info["clock"][1:]) if "clock" in img.info else None
+            if self._clock is None and self._clock_shown:
+                self._clock_shown = False
+                with contextlib.suppress(MpvError):
+                    await self.mpv.command("overlay-remove", CLOCK)
+            sc = img.info.get("scene")
+            if sc is not None:
+                sc.x += x
+                sc.key = sc.key + (x,)
+            self._scene = sc
+            if sc is None and self._scene_shown:
+                self._scene_shown = False
+                for oid in (SCENE, SCENE_BG):
+                    with contextlib.suppress(MpvError):
+                        await self.mpv.command("overlay-remove", oid)
 
     async def _meters_for(self, img: Image.Image, x: int):
         """Note the panel's bars and rings (gadgets.animated). A page or tile not on screen just before
@@ -479,9 +484,10 @@ class Agent:
                         await self.mpv.command("overlay-remove", METER)
                     continue
                 fr = await asyncio.to_thread(meters.frame, m["base"], m["lst"], m["origin"], t)
-                if self._meters is m:          # still the same page
-                    await self.show_overlay(METER, fr, *m["at"])
-                    self._meter_shown = True
+                async with self._layers:
+                    if self._meters is m:      # still the same page
+                        await self.show_overlay(METER, fr, *m["at"])
+                        self._meter_shown = True
             except Exception:  # noqa: BLE001
                 log.exception("meters")
                 self._meters = None
@@ -596,8 +602,10 @@ class Agent:
                 pic = gadgets.weather_icon(cond, size, night, frame)
                 tile = Image.new("RGB", (size, size), bg)
                 tile.paste(pic, (0, 0), pic)
-                await self.show_overlay(ICON, tile, x, y)
-                self._anim_shown = True
+                async with self._layers:
+                    if self._anim is a:                # still the same notification
+                        await self.show_overlay(ICON, tile, x, y)
+                        self._anim_shown = True
             except Exception:  # noqa: BLE001
                 log.exception("icon animation")
                 self._anim = None
@@ -641,30 +649,33 @@ class Agent:
                 prep = None
                 continue
             try:
-                sd = self._scene_frames[sc.key]
-                now = time.monotonic()
-                frames = sd["frames"]
-                _, x, y, w, h = frames[0]
-                if strip_key != sc.key or not self._scene_shown:
-                    if strip_key != sc.key:
-                        buf = self._bufs[SCENE_BG] = self._bufs.get(SCENE_BG, 0) ^ 1
-                        strip_path = os.path.join(self.cfg.shm_dir, f"mvpi-{SCENE_BG}-{buf}.bgra")
-                        Path(strip_path).write_bytes(sd["strip"])
-                    strip_key, last_ox, last_fr = sc.key, None, None
-                ox = scenes.slide_x(sd["bw"] - sc.w, now)
-                if ox != last_ox:
-                    off, stride = strip_view(sd["bw"], sc.w, sc.h, ox, self.cfg.rotate)
-                    await self.mpv.command("overlay-add", SCENE_BG, x, y, strip_path, off, "bgra", w, h, stride)
-                    last_ox = ox
-                i = int(now * scenes.FPS) % len(frames)
-                if i != last_fr:
-                    raw = frames[i][0]
-                    buf = self._bufs[SCENE] = self._bufs.get(SCENE, 0) ^ 1
-                    path = os.path.join(self.cfg.shm_dir, f"mvpi-{SCENE}-{buf}.bgra")
-                    Path(path).write_bytes(raw)
-                    await self.mpv.command("overlay-add", SCENE, x, y, path, 0, "bgra", w, h, w * 4)
-                    last_fr = i
-                self._scene_shown = True
+                async with self._layers:
+                    if self._scene is not sc:          # the page changed meanwhile
+                        continue
+                    sd = self._scene_frames[sc.key]
+                    now = time.monotonic()
+                    frames = sd["frames"]
+                    _, x, y, w, h = frames[0]
+                    if strip_key != sc.key or not self._scene_shown:
+                        if strip_key != sc.key:
+                            buf = self._bufs[SCENE_BG] = self._bufs.get(SCENE_BG, 0) ^ 1
+                            strip_path = os.path.join(self.cfg.shm_dir, f"mvpi-{SCENE_BG}-{buf}.bgra")
+                            Path(strip_path).write_bytes(sd["strip"])
+                        strip_key, last_ox, last_fr = sc.key, None, None
+                    ox = scenes.slide_x(sd["bw"] - sc.w, now)
+                    if ox != last_ox:
+                        off, stride = strip_view(sd["bw"], sc.w, sc.h, ox, self.cfg.rotate)
+                        await self.mpv.command("overlay-add", SCENE_BG, x, y, strip_path, off, "bgra", w, h, stride)
+                        last_ox = ox
+                    i = int(now * scenes.FPS) % len(frames)
+                    if i != last_fr:
+                        raw = frames[i][0]
+                        buf = self._bufs[SCENE] = self._bufs.get(SCENE, 0) ^ 1
+                        path = os.path.join(self.cfg.shm_dir, f"mvpi-{SCENE}-{buf}.bgra")
+                        Path(path).write_bytes(raw)
+                        await self.mpv.command("overlay-add", SCENE, x, y, path, 0, "bgra", w, h, w * 4)
+                        last_fr = i
+                    self._scene_shown = True
             except MpvError:
                 pass
             except Exception:  # noqa: BLE001
@@ -684,10 +695,11 @@ class Agent:
                 now = datetime.now()
                 img = await asyncio.to_thread(gadgets.station_clock, now, size, gadgets.second_angle(now),
                                               None if see and see[0] else (6, 8, 12))
-                if self._clock != ck:                  # the page changed meanwhile
-                    continue
-                await self.show_overlay(CLOCK, img, x, y)
-                self._clock_shown = True
+                async with self._layers:
+                    if self._clock != ck:              # the page changed meanwhile
+                        continue
+                    await self.show_overlay(CLOCK, img, x, y)
+                    self._clock_shown = True
             except Exception:  # noqa: BLE001
                 log.exception("clock")
                 self._clock = None

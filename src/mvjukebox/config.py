@@ -75,6 +75,12 @@ class PiSettings:
     audio_bitrate: str = "192k"
     encoder: str = "auto"       # auto (VAAPI if it works, else x264) | vaapi | x264
     vaapi_device: str = "/dev/dri/renderD128"
+    # Audio: every video brought to the same loudness (EBU R128, LUFS; 0 = as recorded). Each file is
+    # measured once in the background (kept in /data/loudness.json) and then corrected evenly; until
+    # then a live leveller evens it out as it plays.
+    loudness: float = -16.0
+    true_peak: float = -1.5     # dBTP ceiling
+    audio_filter: str = ""      # extra ffmpeg audio filters before it, e.g. "bass=g=3,treble=g=1" (tone)
     ffmpeg: str = "ffmpeg"
     ffprobe: str = "ffprobe"
 

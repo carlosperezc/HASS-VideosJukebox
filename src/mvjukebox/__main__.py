@@ -71,7 +71,7 @@ async def run() -> None:
         if ha:
             await ha.publish_state()
 
-    transcoder = Transcoder(s.pi)
+    transcoder = Transcoder(s.pi, loudness_file=s.data_dir / "loudness.json")
 
     def make_kodi(p):
         if p.kind == "pi":     # Pi screen player: same interface, videos converted live

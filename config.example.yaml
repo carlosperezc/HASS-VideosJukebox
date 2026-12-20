@@ -92,5 +92,9 @@ pi:                         # Pi screen players (pi-player/): videos converted l
   height: 480
   video_bitrate: 2500k
   audio_bitrate: 192k
+  loudness: -16             # every video at the same loudness (LUFS, EBU R128; 0 = as recorded). Each file is
+                            # measured once in the background (/data/loudness.json), then corrected evenly
+  true_peak: -1.5           # peak ceiling, dBTP
+  audio_filter: ""          # extra ffmpeg audio filters for tone, applied before it, e.g. "bass=g=3,treble=g=1"
   encoder: auto             # auto: the host's Intel GPU (VAAPI) if it works, else x264 on the CPU | vaapi | x264
   vaapi_device: /dev/dri/renderD128   # with two GPUs pick the Intel one: ls -l /sys/class/drm/renderD*/device/driver
