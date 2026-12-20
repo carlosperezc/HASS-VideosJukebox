@@ -540,3 +540,63 @@ def test_music_page_follows_the_video_playing_on_the_bar_screen(tmp_path):
     assert ("button", "press", {"entity_id": "button.jukebox_stop"}) in ha.calls
     assert not any(cmd.startswith("player_queues/") for cmd, _ in ma.calls)
     assert c.video is None and not c.vmode()              # back to Music Assistant
+
+
+def test_video_volume_follows_the_dial_at_once(tmp_path):
+    """Each tick reaches the bar's player straight away (no waiting for the knob to stop), one request
+    at a time and always the latest value; the strip ends on the value you hear."""
+    ma, surf, ha = FakeMA(), FakeSurface(), FakeHA(True)
+    cfg = Config(default_player="Salon", state_file=str(tmp_path / "s.json"))
+    c = Controller(cfg, ma, surf, Fonts(), None, [], ha)
+    agent = {"state": "playing", "volume": 50, "frame": 0, "video": {"artist": "A", "title": "T"}}
+    posts = []
+
+    async def fake_agent(method, path, body=None):
+        if method == "POST":
+            posts.append(body["volume"])
+            await asyncio.sleep(0.01)
+            agent["volume"] = body["volume"]
+            return {"ok": True, "volume": body["volume"]}
+        return agent if path == "/status" else None
+    c._agent = fake_agent
+
+    async def go():
+        await c.refresh()
+        c.dial_turn(0, 1)
+        await asyncio.sleep(0.005)
+        first = list(posts)
+        for _ in range(4):
+            c.dial_turn(0, 1)
+            await asyncio.sleep(0.03)
+        await asyncio.sleep(0.1)
+        return first
+    first = run(go())
+    assert first == [52]                                  # sent before the knob stops
+    assert posts[-1] == 60 and agent["volume"] == 60
+    assert posts == sorted(posts) and len(posts) <= 5
+    assert c.video["volume"] == 60 and c.video_strip_state()["volume"] == 60
+
+
+def test_strip_drawn_in_a_thread_keeps_up(env):
+    """With the real deck the strip is drawn in a worker thread: turning stays free, a few drawings
+    at most, and the last one shows the last value."""
+    ma, surf, c, _ = env
+    surf.threaded = True
+    strips = []
+    plain = surf.set_strip
+
+    def set_strip(img):
+        strips.append(img)
+        plain(img)
+    surf.set_strip = set_strip
+
+    async def go():
+        await c.refresh()
+        for _ in range(10):
+            c.dial_turn(0, 1)
+            await asyncio.sleep(0.01)
+        await settle(c, 0.6)
+        return c.strip_state()
+    st = run(go())
+    assert 1 <= len(strips) <= 4
+    assert st["over1"]["value"] == "40%"

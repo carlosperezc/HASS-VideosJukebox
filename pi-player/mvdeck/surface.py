@@ -18,6 +18,7 @@ class StreamDeckSurface:
     def __init__(self, loop: asyncio.AbstractEventLoop):
         self.loop = loop
         self.deck = None
+        self.threaded = True      # set_strip may be called from a worker thread (it takes the lock)
         self.ctrl = None          # set by the caller: receives key/dial_turn/dial_push/touch
         self.lock = threading.Lock()
         self.on_connect = None    # called (in the loop) after a deck was opened

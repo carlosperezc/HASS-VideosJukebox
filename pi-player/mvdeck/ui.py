@@ -322,12 +322,17 @@ def _cover_bg(cover: bytes) -> Image.Image:
     y = int((art.height - h) * 0.45)                  # a little above the middle: faces, titles
     band = art.crop((0, y, w, y + h)).filter(ImageFilter.GaussianBlur(3))
     band = ImageEnhance.Color(band).enhance(1.35)
-    shade = Image.new("L", STRIP)                     # 0 = keep, 255 = black
-    sd = ImageDraw.Draw(shade)
-    for x in range(w):
-        sd.line((x, 0, x, h), fill=int(165 - 45 * x / (w - 1)))
-    band.paste((0, 0, 0), None, shade)
+    band.paste((0, 0, 0), None, _cover_shade())
     return band
+
+
+@lru_cache(maxsize=1)
+def _cover_shade() -> Image.Image:
+    """Darker on the left, where the title is (0 = keep, 255 = black). The same for every cover."""
+    w, h = STRIP
+    row = Image.new("L", (w, 1))
+    row.putdata([int(165 - 45 * x / (w - 1)) for x in range(w)])
+    return row.resize(STRIP)
 
 
 def sbar(p: Painter, x, y, w, h, frac, on=True):

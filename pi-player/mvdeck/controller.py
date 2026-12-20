@@ -111,6 +111,9 @@ class Controller:
         # drawing
         self.sent: dict = {}
         self._strip_key = None
+        self._vol_sender: asyncio.Task | None = None    # sends the bar video's volume as the dial turns
+        self._strip_job: asyncio.Task | None = None     # draws the strip in a thread while a dial turns
+        self._strip_again = False
         self.cover_url: str | None = None
         self.cover: bytes | None = None
         self.brightness: int | None = None
@@ -199,10 +202,19 @@ class Controller:
         if not await self.ha.call("button", "press", {"entity_id": "button.jukebox_" + action}):
             self.say("Jukebox did not answer")
 
-    async def _apply_video_volume(self, target: int):
-        await asyncio.sleep(0.2)
-        if target == self.vol_target:
-            await self._agent("POST", "/volume", {"volume": target})
+    def _send_video_volume(self):
+        """The bar's player is on this Pi and answers in a few ms: send the volume at once while the
+        dial turns, always the latest value (one request at a time), so what you hear follows the knob."""
+        if self._vol_sender is None or self._vol_sender.done():
+            self._vol_sender = asyncio.get_running_loop().create_task(self._video_volume_sender())
+
+    async def _video_volume_sender(self):
+        sent = None
+        while self.vol_target is not None and self.vol_target != sent:
+            sent = self.vol_target
+            r = await self._agent("POST", "/volume", {"volume": sent})
+            if r and self.video is not None:
+                self.video["volume"] = r.get("volume", sent)
 
     def video_strip_state(self) -> dict:
         v = self.video or {}
@@ -330,7 +342,7 @@ class Controller:
                 base = self.vol_target if self.vol_target is not None else int(self.video.get("volume") or 100)
                 self.vol_target = max(0, min(100, base + steps * self.cfg.volume_step))
                 self.vol_at = now
-                self._run(self._apply_video_volume(self.vol_target))
+                self._send_video_volume()
             else:
                 self.say("A music video is playing: keys and volume only")
             self.draw_soon()
@@ -731,6 +743,36 @@ class Controller:
         self._draw_pending = False
         self.draw()
 
+    def _strip_later(self):
+        """The strip takes ~0.2 s to draw on a Pi 2: it is drawn in a thread, so the dials are read
+        meanwhile; one drawing at a time, then once more if something changed during it."""
+        self._strip_again = True
+        if self._strip_job is None or self._strip_job.done():
+            self._strip_job = asyncio.get_running_loop().create_task(self._strip_in_thread())
+
+    async def _strip_in_thread(self):
+        while self._strip_again:
+            self._strip_again = False
+            st = self.strip_state()
+            if self.vmode() and "msg" not in st:
+                st = self.video_strip_state()
+            cover = self.frame if self.vmode() else self.cover
+            k = (repr(sorted(st.items())), hash(cover))
+            if k == self._strip_key:
+                continue
+            self._strip_key = k
+            self.sent.pop("strip", None)
+            surface, fonts = self.surface, self.fonts
+            try:
+                img = await asyncio.to_thread(ui.strip, fonts, dict(st, cover=cover))
+                if self.hp():                        # the page changed meanwhile: its own strip stays
+                    self._strip_key = None
+                    return
+                await asyncio.to_thread(surface.set_strip, img)
+            except Exception:  # noqa: BLE001
+                log.exception("strip")
+                self._strip_key = None
+
     def draw(self):
         for i, img in enumerate(self.keys()):
             sig = self._sig(img)
@@ -742,6 +784,9 @@ class Controller:
             self._strip_key = None
             pages = self.pages()
             img = hp.strip("Page %d/%d · push dial 2: next page" % (pages.index(self.page) + 1, len(pages)))
+        elif getattr(self.surface, "threaded", False):
+            img = None
+            self._strip_later()
         else:
             st = self.strip_state()
             if self.vmode() and "msg" not in st:
