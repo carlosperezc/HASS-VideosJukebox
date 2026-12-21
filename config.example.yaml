@@ -92,6 +92,10 @@ pi:                         # Pi screen players (pi-player/): videos converted l
   height: 480
   video_bitrate: 2500k
   audio_bitrate: 192k
+  max_fps: 0                # videos above this frame rate are sent at it, e.g. 30 (0 = as they are)
+  black_bars: keep          # bars burned into the picture (4:3 inside 16:9, letterboxed films), found once per
+                            # file in the background (/data/bars.json), cut from its next play: keep | stretch
+                            # (the picture fills the frame) | zoom (fills it in its own proportions, edges cut)
   loudness: -16             # every video at the same loudness (LUFS, EBU R128; 0 = as recorded). Each file is
                             # measured once in the background (/data/loudness.json), then corrected evenly
   true_peak: -1.5           # peak ceiling, dBTP

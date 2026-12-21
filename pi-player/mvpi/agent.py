@@ -75,6 +75,19 @@ def title_offset(width: int, now: float, t_in: float, t_out: float | None) -> in
     return round(width * (1 - shown))
 
 
+def upright_jpeg(data: bytes, rotate: int, video_w: int | None, video_h: int | None) -> bytes:
+    """mpv's "video" screenshot comes turned by video-rotate (the sideways screen); the Stream Deck and
+    Home Assistant want the picture upright. Turned back when its shape does not match the video's."""
+    if not rotate % 360 or not video_w or not video_h:
+        return data
+    img = Image.open(io.BytesIO(data))
+    if (img.width > img.height) == (video_w > video_h) and rotate % 180:
+        return data
+    out = io.BytesIO()
+    img.rotate(rotate % 360, expand=True).convert("RGB").save(out, "JPEG", quality=85)   # counter-clockwise
+    return out.getvalue()
+
+
 def margin_side(rotate: int) -> str:
     """Which side of the real screen the landscape layout's right edge ends up on."""
     return {90: "bottom", 180: "left", 270: "top"}.get(rotate % 360, "right")
@@ -117,6 +130,9 @@ class Config:
     mpv_max_mb: int = 400           # restart mpv above this much memory (the Pi 2 has 920 MB and freezes when it swaps)
     mpv_quiet_mb: int = 300         # above this, restart it at a quiet moment: between two videos, when the song
                                     # changes on the music page, or at once on the clock page (0: never)
+    start_volume: int = 50          # the video volume (mpv, 0-100) when none was kept yet
+    volume_file: str = "~/.local/state/mvpi/volume"   # the last volume set, kept across mpv and Pi restarts
+                                    # ("": always start at start_volume)
     shm_dir: str = "/run/mvpi"       # not /dev/shm: logind empties that when the user's last SSH session ends
     ha_url: str = "http://homeassistant.local:8123"
     ha_poll_s: float = 5
@@ -271,7 +287,9 @@ class Agent:
             try:
                 await self.mpv.command("screenshot-to-file", path, "video", timeout=10)
                 with open(path, "rb") as f:
-                    self.frame = f.read()
+                    data = f.read()
+                vw, vh = await self.mpv.get("video-params/w", None), await self.mpv.get("video-params/h", None)
+                self.frame = await asyncio.to_thread(upright_jpeg, data, self.cfg.rotate, vw, vh)
                 self.frame_n += 1
             except (MpvError, OSError) as err:
                 log.info("No video frame: %s", err)
@@ -336,6 +354,8 @@ class Agent:
                 await self.send("paused" if paused else "resumed", position=await self.position())
         elif ev == "mpv-started":
             self._shown = None                      # overlays are gone with the old mpv
+            with contextlib.suppress(MpvError):     # a new mpv starts at 100: back to the last volume
+                await self.mpv.set("volume", self.saved_volume())
             await self.set_mode(self.mode, force=True)
         elif ev == "mpv-stopped" and cur and not msg.get("planned"):
             await self.send("error", reason="mpv stopped")
@@ -578,7 +598,7 @@ class Agent:
             elif cmd in ("next", "previous") and self.bus:
                 self.bus.publish(self.cfg.jukebox_mqtt_prefix.rstrip("/") + "/cmd", cmd, retain=False, qos=1)
             elif cmd == "volume":
-                await self.mpv.set("volume", round(val * 100))
+                await self.set_volume(round(val * 100))
             elif cmd == "mute":
                 await self.mpv.set("mute", bool(val))
             elif cmd == "playmedia":
@@ -586,6 +606,31 @@ class Agent:
             self._media_force = cmd in ("volume", "mute")      # show the new value at once
         except MpvError as err:
             log.warning("Home Assistant %s: %s", cmd, err)
+
+    def saved_volume(self) -> int:
+        """The last volume set (volume_file), else start_volume."""
+        path = os.path.expanduser(self.cfg.volume_file) if self.cfg.volume_file else ""
+        try:
+            if path:
+                return max(0, min(100, int(Path(path).read_text().strip())))
+        except (OSError, ValueError):
+            pass
+        return max(0, min(100, int(self.cfg.start_volume)))
+
+    async def set_volume(self, vol: int) -> None:
+        """Set the video volume and keep it for the next mpv (Stream Deck dial, Home Assistant)."""
+        vol = max(0, min(100, int(vol)))
+        await self.mpv.set("volume", vol)
+        if not self.cfg.volume_file:
+            return
+        path = Path(os.path.expanduser(self.cfg.volume_file))
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(f"{vol}\n")
+            tmp.replace(path)
+        except OSError as err:
+            log.warning("Cannot keep the volume in %s: %s", path, err)
 
     def _audio_device(self) -> str:
         for a in self.cfg.mpv_args:
@@ -1199,7 +1244,7 @@ class Agent:
     async def h_volume(self, req: web.Request) -> web.Response:
         """{"volume": 0-100}: the video's own volume (mpv), for the Stream Deck's volume dial."""
         vol = max(0, min(100, int((await req.json()).get("volume", 100))))
-        await self.mpv.set("volume", vol)
+        await self.set_volume(vol)
         return web.json_response({"ok": True, "volume": vol})
 
     async def h_events(self, req: web.Request) -> web.WebSocketResponse:

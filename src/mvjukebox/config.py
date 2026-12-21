@@ -75,7 +75,13 @@ class PiSettings:
     # new picture size leaked ~50 MB in mpv): pad = black bars around it | stretch = fills it (for a
     # screen with video_stretch on) | keep = its own proportions, sizes vary (the old way)
     fit: str = "pad"
+    # Black bars burned into the picture (a 4:3 video inside a 16:9 frame, a film letterboxed): each file
+    # is measured once in the background (/data/bars.json) and, from its next play, cut off. keep = left
+    # as they are | stretch = the picture without bars fills width x height | zoom = it covers width x
+    # height in its own proportions (the edges that overflow are cut)
+    black_bars: str = "keep"
     video_bitrate: str = "2500k"
+    max_fps: float = 0          # videos above this frame rate are sent at it (0 = as they are)
     audio_bitrate: str = "192k"
     encoder: str = "auto"       # auto (VAAPI if it works, else x264) | vaapi | x264
     vaapi_device: str = "/dev/dri/renderD128"

@@ -13,6 +13,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from collections.abc import AsyncIterator
@@ -46,6 +47,65 @@ def map_path(kodi_path: str, path_map: dict[str, str]) -> str | None:
 
 LRA = 11.0          # loudness range kept (LU)
 
+BARS_LIMIT = 0.094  # brightness counted as black by cropdetect (24/255), whatever the bit depth
+BARS_MIN = 0.03     # bars thinner than this share of the width (or height) are left alone
+BARS_KEEP = 0.4     # a crop keeping less than this share of the width or height is not trusted
+BARS_MODES = ("stretch", "zoom")
+BARS_VERSION = 3    # how bars.json entries were measured; older ones are measured again
+
+
+# Two areas are measured, away from where channel logos and credits sit (corners, lower part):
+# the side bars across a band through the middle (30-70 % of the height), the top bar down a column
+# through the centre (30-70 % of the width, top half). One cropdetect for each, told apart by name.
+BARS_FILTER = ("[0:v:0]split=2[a][b];"
+               "[a]crop=iw:ih*2/5:0:ih*3/10,cropdetect@side=limit={l}:round=2:reset=1[o1];"
+               "[b]crop=iw*2/5:ih/2:iw*3/10:0,cropdetect@top=limit={l}:round=2:reset=1[o2]")
+
+
+def _edges(text: str, name: str) -> tuple[list[int], list[int], list[int]]:
+    """x1, x2, y1 of each non-black keyframe seen by cropdetect@<name>."""
+    x1s, x2s, y1s = [], [], []
+    for m in re.finditer(rf"cropdetect@{name} [^\]]*\] x1:(-?\d+) x2:(-?\d+) y1:(-?\d+) y2:(-?\d+)", text):
+        a, b, c, d = map(int, m.groups())
+        if b - a < 16 or d - c < 16:          # a black frame: says nothing about the bars
+            continue
+        x1s.append(a); x2s.append(b); y1s.append(c)
+    return x1s, x2s, y1s
+
+
+def parse_cropdetect(text: str, width: int, height: int) -> list[int] | None:
+    """The two cropdetects' frame by frame boxes (keyframes, reset=1; see BARS_FILTER) -> [w, h, x, y],
+    the picture without its black bars, or None when there are none worth cutting. The bottom bar is
+    taken as high as the top one, and when a logo makes one side bar look narrower than the other,
+    the wider one is used for both. Each edge is the one 95 % of the frames reach, so a dark scene or
+    a fade does not make it cut into the picture."""
+    if width <= 0 or height <= 0:
+        return None
+    x1s, x2s, _ = _edges(text, "side")
+    _, _, y1s = _edges(text, "top")
+    n, nt = len(x1s), len(y1s)
+    if n < 5 or nt < 5:
+        return None
+    k, kt = n // 20, nt // 20
+    lbar = max(0, sorted(x1s)[k])
+    rbar = max(0, width - 1 - sorted(x2s)[n - 1 - k])
+    if min(lbar, rbar) >= max(lbar, rbar) / 2:    # bars on both sides: a logo narrowed one of them
+        lbar = rbar = max(lbar, rbar)
+    top = max(0, min(sorted(y1s)[kt], height // 2 - 1))
+    left, w = lbar, width - lbar - rbar
+    h = height - 2 * top
+    if width - w < BARS_MIN * width:
+        left, w = 0, width
+    if height - h < BARS_MIN * height:
+        top, h = 0, height
+    if (w, h) == (width, height) or w < BARS_KEEP * width or h < BARS_KEEP * height:
+        return None
+    left += left % 2                           # even numbers: what 4:2:0 video needs
+    top += top % 2
+    w = min(w, width - left) // 2 * 2
+    h = min(h, height - top) // 2 * 2
+    return [w, h, left, top]
+
 
 def audio_filter(s: PiSettings, measured: dict | None = None) -> str:
     """The -af chain: the configured tone filters, then loudness normalization. With the file's
@@ -61,9 +121,16 @@ def audio_filter(s: PiSettings, measured: dict | None = None) -> str:
 
 
 def ffmpeg_args(s: PiSettings, src: str, start: float = 0.0, vaapi: bool = False,
-                measured: dict | None = None) -> list[str]:
-    """The ffmpeg command line converting src (from `start` seconds) to an H.264 MPEG-TS stream."""
-    if s.fit == "stretch":
+                measured: dict | None = None, crop: list[int] | None = None) -> list[str]:
+    """The ffmpeg command line converting src (from `start` seconds) to an H.264 MPEG-TS stream.
+    `crop` ([w, h, x, y], from the bars measurement) cuts burned-in black bars off first."""
+    if crop and s.black_bars in BARS_MODES:
+        w, h, x, y = crop
+        fit = f"crop={w}:{h}:{x}:{y},scale=w={s.width}:h={s.height}"
+        if s.black_bars == "zoom":
+            fit += f":force_original_aspect_ratio=increase,crop={s.width}:{s.height}"
+        fit += ",setsar=1"
+    elif s.fit == "stretch":
         fit = f"scale=w={s.width}:h={s.height},setsar=1"
     else:
         fit = (f"scale=w={s.width}:h={s.height}:force_original_aspect_ratio=decrease"
@@ -76,6 +143,8 @@ def ffmpeg_args(s: PiSettings, src: str, start: float = 0.0, vaapi: bool = False
     if start > 0:
         args += ["-ss", f"{start:.3f}"]          # before -i: fast seek
     args += ["-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
+    if s.max_fps:
+        args += ["-fpsmax", f"{s.max_fps:g}"]   # a 60 fps video halves the Pi's work at 30
     if vaapi:
         args += ["-vf", f"{fit},format=nv12,hwupload", "-c:v", "h264_vaapi",
                  "-b:v", s.video_bitrate, "-maxrate", s.video_bitrate, "-g", "50"]
@@ -101,7 +170,8 @@ class StreamJob:
 class Transcoder:
     """Hands out stream tokens and runs ffmpeg for them."""
 
-    def __init__(self, s: PiSettings, ttl: float = 600, loudness_file: Path | None = None):
+    def __init__(self, s: PiSettings, ttl: float = 600, loudness_file: Path | None = None,
+                 bars_file: Path | None = None):
         self.s = s
         self.ttl = ttl
         self.jobs: dict[str, StreamJob] = {}
@@ -114,6 +184,15 @@ class Transcoder:
                 self.loud = json.loads(loudness_file.read_text(encoding="utf-8"))
             except (OSError, ValueError) as err:
                 log.warning("Cannot read %s: %s", loudness_file, err)
+        self.bars_file = bars_file
+        self.bar: dict[str, dict] = {}          # file -> {"mtime", "crop": [w, h, x, y] or None}
+        if bars_file and bars_file.is_file():
+            try:
+                self.bar = json.loads(bars_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as err:
+                log.warning("Cannot read %s: %s", bars_file, err)
+        if s.black_bars not in ("keep", *BARS_MODES):
+            log.warning("pi.black_bars %r unknown (keep | stretch | zoom): bars kept", s.black_bars)
         self._to_measure: list[str] = []
         self._measuring: asyncio.Task | None = None
 
@@ -128,12 +207,27 @@ class Transcoder:
             ok = False
         return m if ok else None
 
+    def _bars_known(self, src: str) -> bool:
+        m = self.bar.get(src)
+        try:
+            return bool(m) and m.get("mtime") == os.path.getmtime(src) and m.get("v") == BARS_VERSION
+        except OSError:
+            return False
+
+    def crop(self, src: str) -> list[int] | None:
+        """The file's picture without its black bars ([w, h, x, y]), if measured and black_bars is on."""
+        if self.s.black_bars not in BARS_MODES or not self._bars_known(src):
+            return None
+        return self.bar[src].get("crop")
+
+    def _needs_measure(self, p: str) -> bool:
+        return bool(self.s.loudness and not self.measured(p)) or (
+            self.s.black_bars in BARS_MODES and not self._bars_known(p))
+
     def prepare(self, paths: list[str]) -> None:
-        """Measure these files' loudness in the background, one at a time (the next videos)."""
-        if not self.s.loudness:
-            return
+        """Measure these files (loudness, black bars) in the background, one at a time (the next videos)."""
         for p in paths:
-            if p and p not in self._to_measure and not self.measured(p):
+            if p and p not in self._to_measure and self._needs_measure(p):
                 self._to_measure.append(p)
         if self._to_measure and (self._measuring is None or self._measuring.done()):
             self._measuring = asyncio.create_task(self._measure_queue())
@@ -141,14 +235,48 @@ class Transcoder:
     async def _measure_queue(self) -> None:
         while self._to_measure:
             src = self._to_measure.pop(0)
-            if self.measured(src) or not Path(src).is_file():
+            if not self._needs_measure(src) or not Path(src).is_file():
                 continue
-            m = await self.measure(src)
-            if m:
-                self.loud[src] = m
-                while len(self.loud) > 20000:
-                    self.loud.pop(next(iter(self.loud)))
-                self._save_loudness()
+            if self.s.loudness and not self.measured(src):
+                m = await self.measure(src)
+                if m:
+                    self.loud[src] = m
+                    while len(self.loud) > 20000:
+                        self.loud.pop(next(iter(self.loud)))
+                    self._save_loudness()
+            if self.s.black_bars in BARS_MODES and not self._bars_known(src):
+                b = await self.measure_bars(src)
+                if b is not None:
+                    self.bar[src] = b
+                    while len(self.bar) > 20000:
+                        self.bar.pop(next(iter(self.bar)))
+                    self._save(self.bars_file, self.bar)
+
+    async def measure_bars(self, src: str) -> dict | None:
+        """Look for black bars burned into the picture: cropdetect on the keyframes only (seconds).
+        {"mtime", "crop": [w, h, x, y] or None}; None when it could not be measured (tried again later)."""
+        t0 = time.monotonic()
+        try:
+            p = await asyncio.create_subprocess_exec(
+                self.s.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                "stream=width,height", "-of", "csv=p=0", src,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            out, _ = await asyncio.wait_for(p.communicate(), 20)
+            width, height = (int(v) for v in out.decode().strip().split(",")[:2])
+            args = [self.s.ffmpeg, "-hide_banner", "-nostats", "-nostdin", "-skip_frame", "nokey",
+                    "-i", src, "-filter_complex", BARS_FILTER.format(l=BARS_LIMIT),
+                    "-map", "[o1]", "-f", "null", "-", "-map", "[o2]", "-f", "null", "-"]
+            p = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL,
+                                                     stderr=asyncio.subprocess.PIPE)
+            _, err = await asyncio.wait_for(p.communicate(), 180)
+        except (OSError, ValueError, asyncio.TimeoutError) as e:
+            log.info("Black bars of %s not measured: %s", Path(src).name, e)
+            return None
+        crop = parse_cropdetect(err.decode(errors="replace"), width, height)
+        if crop:
+            log.info("Black bars in %s: %dx%d -> %dx%d (%.0f s to measure)", Path(src).name,
+                     width, height, crop[0], crop[1], time.monotonic() - t0)
+        return {"mtime": os.path.getmtime(src), "crop": crop, "v": BARS_VERSION}
 
     async def measure(self, src: str) -> dict | None:
         """loudnorm's first pass over the file's audio: input_i, input_tp, input_lra, input_thresh, target_offset."""
@@ -178,14 +306,18 @@ class Transcoder:
         return m
 
     def _save_loudness(self) -> None:
-        if not self.loudness_file:
+        self._save(self.loudness_file, self.loud)
+
+    @staticmethod
+    def _save(path: Path | None, data: dict) -> None:
+        if not path:
             return
         try:
-            tmp = self.loudness_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.loud), encoding="utf-8")
-            tmp.replace(self.loudness_file)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.replace(path)
         except OSError as err:
-            log.warning("Cannot save %s: %s", self.loudness_file, err)
+            log.warning("Cannot save %s: %s", path, err)
 
     def new(self, src: str, start: float = 0.0) -> str:
         """A token for converting src from `start` seconds; the URL is <stream_url>/stream/<token>.ts."""
@@ -245,7 +377,7 @@ class Transcoder:
 
     async def _run(self, job: StreamJob) -> AsyncIterator[bytes]:
         vaapi = await self.vaapi()
-        args = ffmpeg_args(self.s, job.src, job.start, vaapi, self.measured(job.src))
+        args = ffmpeg_args(self.s, job.src, job.start, vaapi, self.measured(job.src), self.crop(job.src))
         log.debug("ffmpeg: %s", " ".join(args))
         proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.PIPE)

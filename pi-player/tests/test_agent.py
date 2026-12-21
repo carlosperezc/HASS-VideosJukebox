@@ -53,6 +53,48 @@ class FakeMpv:
         return [c for c in self.cmds if c[0] == name]
 
 
+def test_frame_is_turned_back_upright():
+    import io
+    from PIL import Image
+    from mvpi.agent import upright_jpeg
+
+    def jpeg(w, h):
+        im = Image.new("RGB", (w, h), "black")
+        im.paste((255, 0, 0), (0, 0, w // 4, h // 4))        # a red corner: top left when upright
+        b = io.BytesIO(); im.save(b, "JPEG"); return b.getvalue()
+    sideways = Image.open(io.BytesIO(jpeg(960, 480))).rotate(-270, expand=True)   # as mpv saves it (270 cw)
+    b = io.BytesIO(); sideways.save(b, "JPEG")
+    out = Image.open(io.BytesIO(upright_jpeg(b.getvalue(), 270, 960, 480)))
+    assert out.size == (960, 480) and out.getpixel((10, 10))[0] > 200        # upright, red top left
+    flat = jpeg(960, 480)
+    assert upright_jpeg(flat, 270, 960, 480) == flat                          # already upright: untouched
+    assert upright_jpeg(flat, 0, 960, 480) == flat
+
+
+def test_volume_is_kept_across_mpv_restarts(tmp_path):
+    async def run():
+        vf = tmp_path / "state" / "volume"
+        mpv = FakeMpv()
+        agent = Agent(Config(shm_dir=str(tmp_path), volume_file=str(vf), start_volume=50), mpv=mpv)
+        mpv.on_event = agent.on_mpv
+        assert agent.saved_volume() == 50                    # nothing kept yet: the default
+        await mpv.emit(event="mpv-started")
+        assert ("set", "volume", 50) in mpv.cmds
+        await agent.set_volume(37)                           # the deck's dial or Home Assistant
+        assert vf.read_text().strip() == "37"
+        mpv.cmds.clear()
+        await mpv.emit(event="mpv-started")                  # a planned restart: back to 37, not 100
+        assert ("set", "volume", 37) in mpv.cmds
+        await agent.set_volume(150)
+        assert agent.saved_volume() == 100                   # kept within 0-100
+        vf.write_text("junk")
+        assert agent.saved_volume() == 50
+        off = Agent(Config(shm_dir=str(tmp_path), volume_file="", start_volume=40), mpv=FakeMpv())
+        await off.set_volume(80)
+        assert off.saved_volume() == 40                      # not kept: always the default
+    asyncio.run(run())
+
+
 def test_config_sections(tmp_path):
     f = tmp_path / "c.yaml"
     f.write_text("name: Bar\nscreen: {width: 1280, video_width: 600}\n"
