@@ -48,6 +48,7 @@ class Mpv:
         self._ids = itertools.count(1)
         self._reader_task: asyncio.Task | None = None
         self.ready = asyncio.Event()
+        self._planned = False          # restart() asked for this stop: come back at once, quietly
 
     async def run(self) -> None:
         """Keep mpv running; reconnect after a crash."""
@@ -72,10 +73,36 @@ class Mpv:
                 await self.proc.wait()
             self.ready.clear()
             self._fail_pending(MpvError("mpv stopped"))
-            log.warning("mpv exited (code %s); restarting in 3 s", self.proc.returncode)
+            planned, self._planned = self._planned, False
+            if planned:
+                log.info("mpv stopped for its planned restart")
+            else:
+                log.warning("mpv exited (code %s); restarting in 3 s", self.proc.returncode)
             if self.on_event:
-                await self.on_event({"event": "mpv-stopped"})
-            await asyncio.sleep(3)
+                await self.on_event({"event": "mpv-stopped", "planned": planned})
+            await asyncio.sleep(0.2 if planned else 3)
+
+    def rss(self) -> int:
+        """mpv's memory now, in MB (0 when it is not running)."""
+        if self.proc is None or self.proc.returncode is not None:
+            return 0
+        return rss_mb(self.proc.pid)
+
+    async def restart(self) -> None:
+        """Stop mpv on purpose (at a quiet moment, to give back the memory it leaks): run() starts it
+        again at once. Returns when the new mpv is ready (or after 15 s)."""
+        if self.proc is None or self.proc.returncode is not None:
+            return
+        self._planned = True
+        self.ready.clear()
+        with contextlib.suppress(ProcessLookupError):
+            self.proc.kill()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._back(), 15)
+
+    async def _back(self) -> None:
+        while self._planned or not self.ready.is_set():
+            await asyncio.sleep(0.1)
 
     async def _wait_or_too_big(self) -> None:
         """Wait for mpv to end; kill it first if its memory passes max_rss_mb."""

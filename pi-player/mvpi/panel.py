@@ -76,6 +76,7 @@ class PanelData:
     printer: dict | None = None     # the 3D printer while it prints (ha.printer_from_states)
     tile: str = "notes"             # music layout, under the clock: notes, weather, nas, shares or backups
     span: tuple = ()                    # (screen width, video width): video mode's photo spans the whole screen
+    title_layer: bool = False           # video and music: the agent slides the title lines in as their own layers
     backgrounds: dict = field(default_factory=dict)   # config "backgrounds": photo per full-width page, dim, blur
 
 
@@ -581,11 +582,8 @@ def render_video(data: PanelData, fonts: Fonts, size=(1100, 462), pc_name="PC") 
     head = f"{kind} · {v['mix']}" if v.get("mix") else kind
     p.text((x, 28), head, 22, ACCENT, bold=True, width=w - 240)
     p.text((w - 36, 28), data.now.strftime("%H:%M"), 34, TEXT, bold=True, anchor="ra")
-    p.text((x, 70), v.get("artist") or "", 44, TEXT, bold=True, width=w - 72)
-    title = v.get("title") or ""
-    if v.get("year"):
-        title = f"{title}  ({v['year']})"
-    p.text((x, 128), title, 36, ACCENT, width=w - 72)
+    if not data.title_layer:
+        draw_title_lines(p, title_lines("video", v, size))
     p.progress(x, 192, w - 72, v.get("position"), v.get("duration"))
     up = v.get("up_next") or []
     note = toast_note(data)
@@ -600,6 +598,61 @@ def render_video(data: PanelData, fonts: Fonts, size=(1100, 462), pc_name="PC") 
     return img
 
 
+def title_lines(mode: str, v: dict, size: tuple) -> list[tuple]:
+    """The now-playing lines the agent slides in, in order: (text, font size, colour, bold, x, y, width),
+    in the panel's coordinates. The panel draws the same lines when they are not sliding."""
+    w, h = size
+    if mode == "video":
+        title = v.get("title") or ""
+        if v.get("year"):
+            title = f"{title}  ({v['year']})"
+        return [(v.get("artist") or "", 44, TEXT, True, 36, 70, w - 72), (title, 36, ACCENT, False, 36, 128, w - 72)]
+    x, tw = music_text_box(size)
+    return [(v.get("title") or "", 56, TEXT, True, x, 96, tw), (v.get("artist") or "", 40, ACCENT, False, x, 172, tw),
+            (v.get("album") or "", 30, GREY, False, x, 228, tw)]
+
+
+def music_text_box(size: tuple) -> tuple[int, int]:
+    """x and width of the music page's text column (between the cover and the clock column)."""
+    w, h = size
+    side = h - 60
+    x = 30 + side + 44
+    return x, w - x - 470 - 40
+
+
+def draw_title_lines(p: Painter, lines: list[tuple]) -> None:
+    for text, size, color, bold, x, y, width in lines:
+        p.text((x, y), text, size, color, bold=bold, width=width)
+
+
+def title_line_image(line: tuple, fonts: Fonts) -> tuple[Image.Image, int]:
+    """One title line on a transparent picture, and how far above the line's y the picture starts.
+    Tall enough for accents above and descenders below."""
+    text, size, color, bold, x, y, width = line
+    pad = size // 4
+    img = Image.new("RGBA", (width, size + 2 * pad), (0, 0, 0, 0))
+    Painter(img, fonts).text((0, pad), text, size, color, bold=bold, width=width)
+    return img, pad
+
+
+def rounded_cover(cover: Image.Image, side: int, radius: int = 22) -> Image.Image:
+    """The album cover with rounded corners, set in like the video: a soft shadow just inside the edge
+    and the cards' thin light border. RGBA, transparent outside the corners."""
+    from PIL import ImageChops, ImageFilter
+    size = (side, side)
+    art = cover.convert("RGB").resize(size, Image.LANCZOS).convert("RGBA")
+    box = (0, 0, side - 1, side - 1)
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(box, radius, fill=255)
+    shadow = Image.new("L", size, 0)
+    ImageDraw.Draw(shadow).rounded_rectangle(box, radius, outline=150, width=6)
+    shadow = ImageChops.multiply(shadow.filter(ImageFilter.GaussianBlur(4)), mask)
+    art.alpha_composite(Image.merge("RGBA", (*Image.new("RGB", size, (0, 0, 0)).split(), shadow)))
+    ImageDraw.Draw(art).rounded_rectangle(box, radius, outline=(255, 255, 255, 70), width=1)
+    art.putalpha(ImageChops.multiply(art.getchannel("A"), mask))
+    return art
+
+
 def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -> Image.Image:
     w, h = size
     img = page_background(data, size, "music", base=BG)
@@ -608,21 +661,25 @@ def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") 
     side = h - 60
     cover = m.get("cover")
     if isinstance(cover, Image.Image):
-        img.paste(cover.convert("RGB").resize((side, side)), (30, 30))
+        art = rounded_cover(cover, side)
+        img.paste(art, (30, 30), art)
     else:
         p.card(30, 30, side, side)
         p.text((30 + side // 2, 30 + side // 2), "♪", 160, DIM, anchor="mm")
-    x = 30 + side + 44
+    x, tw = music_text_box(size)
     col = 470                                    # right column: clock + PC
-    tw = w - x - col - 40
     p.text((x, 50), f"MUSIC · {m['player']}" if m.get("player") else "MUSIC", 22, ACCENT, bold=True,
-           width=tw)
-    p.text((x, 96), m.get("title") or "", 56, TEXT, bold=True, width=tw)
-    p.text((x, 172), m.get("artist") or "", 40, ACCENT, width=tw)
-    p.text((x, 228), m.get("album") or "", 30, GREY, width=tw)
+           width=tw - (110 if m.get("state") == "paused" else 0))
+    if not data.title_layer:
+        draw_title_lines(p, title_lines("music", m, size))
     if m.get("state") == "paused":
-        p.text((x, 282), "Paused", 26, AMBER, bold=True)
-    p.progress(x, 340, tw, m.get("position"), m.get("duration"))
+        p.text((x + tw, 50), "PAUSED", 22, AMBER, bold=True, anchor="ra")
+    p.progress(x, 292, tw, m.get("position"), m.get("duration"))
+    up = m.get("up_next") or []
+    if up:                                         # the next tracks in Music Assistant's queue
+        p.text((x, 334), "UP NEXT", 20, GREY, bold=True)
+        for i, line in enumerate(up[:3]):
+            p.text((x, 362 + i * 30), line, 24, GREY, width=tw)
     rx = w - col
     p.text((rx, 30), data.now.strftime("%H:%M"), 84, TEXT, bold=True)
     p.text((rx + 4, 130), data.now.strftime("%a %d %b"), 26, GREY)

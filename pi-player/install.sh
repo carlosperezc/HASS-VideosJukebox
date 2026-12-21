@@ -6,6 +6,10 @@
 set -e
 [ "$(id -u)" = 0 ] || { echo "Run with sudo"; exit 1; }
 USER_NAME="${SUDO_USER:-pi}"
+# BLANK_CONSOLE=1 (default): the screen stays black, without text, whenever mpv is not drawing
+# (at boot, and for the second mpv takes to restart): no login prompt, no boot messages on it.
+# The console moves to tty3 (Ctrl+Alt+F3 with a keyboard); SSH is not affected. BLANK_CONSOLE=0 to keep it.
+BLANK_CONSOLE="${BLANK_CONSOLE:-1}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 apt-get update
@@ -53,10 +57,19 @@ install -m 755 "$HERE/edid/initramfs-hook" /etc/initramfs-tools/hooks/barscreen-
 update-initramfs -u -k all
 grep -q edid_firmware /boot/firmware/cmdline.txt || \
     sed -i '1s|$| drm.edid_firmware=HDMI-A-1:edid/barscreen.bin|' /boot/firmware/cmdline.txt
+if [ "$BLANK_CONSOLE" = 1 ]; then
+    systemctl mask getty@tty1.service
+    sed -i '1s/\bconsole=tty1\b/console=tty3/' /boot/firmware/cmdline.txt
+    grep -q 'loglevel=' /boot/firmware/cmdline.txt || sed -i '1s|$| quiet loglevel=3|' /boot/firmware/cmdline.txt
+fi
 mkdir -p /etc/systemd/journald.conf.d     # keep logs across reboots (Raspberry Pi OS keeps them in RAM)
 printf '[Journal]\nStorage=persistent\n' > /etc/systemd/journald.conf.d/90-persistent.conf
 
+# mpv's memory, logged every minute (tools/mpvmem.py report to read it)
+install -D -m 755 "$HERE/tools/mpvmem.py" /opt/mvpi/tools/mpvmem.py
+cp "$HERE/tools/mpvmem.service" "$HERE/tools/mpvmem.timer" /etc/systemd/system/
+
 systemctl daemon-reload
-systemctl enable mvpi mvdeck squeezelite
+systemctl enable mvpi mvdeck squeezelite mpvmem.timer
 systemctl restart squeezelite mvpi mvdeck
 echo "Installed. Logs: journalctl -u mvpi -u mvdeck -f"

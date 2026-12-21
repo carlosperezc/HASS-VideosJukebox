@@ -11,6 +11,8 @@ screen:
   video_width: 960                  # left part used by videos (16:9 at full height); the rest is the info panel
   video_stretch: true              # fill the video area even if the picture gets a little stretched
   video_bezel: true                # the video in a rounded frame cut from the background (like the panel's cards)
+  title_slide: true                # artist and title slide in beside the video at the start, out just before the end
+  video_caption: true              # the jukebox's caption over the video; false: only the panel shows artist and title
   rotate: 270                       # the bar screen is a 480x1920 portrait panel mounted sideways: 90 or 270
 
 home_assistant:

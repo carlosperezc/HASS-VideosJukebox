@@ -34,6 +34,11 @@ from mvpi.panel import WEATHER_ICONS, Fonts, PanelData, bgra, render
 log = logging.getLogger("mvpi")
 
 PANEL, CAPTION, ICON = 0, 1, 2   # mpv overlay ids (higher ids are drawn on top)
+TITLE = (11, 12, 13)              # now playing lines (panel.title_lines), sliding in and out (overlay ids)
+TITLE_FPS, TITLE_IN_S, TITLE_OUT_S = 30, 1.6, 1.6
+TITLE_LAG_S = 0.5                 # each line follows the one above by this much, in and out
+TITLE_GONE_S = {"video": 1.0, "music": 0.0}   # all gone this long before the video / song ends
+MUSIC_POLL_S = 1.0                # the music player is read this often: a new track's text slides in at once
 CLOCK = 4                        # overlay id of the analog clock while its second hand moves
 CLOCK_FPS = 5
 SCENE_BG = 3                     # overlay id of the weather scene's sliding photo (scenes.py) ...
@@ -56,6 +61,18 @@ def strip_view(bw: int, w: int, h: int, ox: int, rotate: int) -> tuple[int, int]
     if r == 180:
         return (bw - ox - w) * 4, bw * 4
     return ox * 4, bw * 4
+
+
+def title_offset(width: int, now: float, t_in: float, t_out: float | None) -> int:
+    """How far (px) the sliding title is still behind the card's left edge: width = hidden, 0 = in place.
+    In from t_in, out from t_out, each with an ease-in-out."""
+    def ease(t):
+        t = max(0.0, min(1.0, t))
+        return t * t * (3 - 2 * t)
+    shown = ease((now - t_in) / TITLE_IN_S)
+    if t_out is not None:
+        shown = min(shown, 1 - ease((now - t_out) / TITLE_OUT_S))
+    return round(width * (1 - shown))
 
 
 def margin_side(rotate: int) -> str:
@@ -87,6 +104,8 @@ class Config:
     video_width: int = 820          # left part of the screen used by videos (16:9 at full height)
     video_stretch: bool = False     # fill the whole video area, ignoring the video's proportions
     video_bezel: bool = True        # the video in a rounded frame cut from the background, like the panel's cards
+    title_slide: bool = True        # video and music pages: the title lines slide in at the start, out before the end
+    video_caption: bool = True      # the jukebox's caption over the video (off: the panel already shows it)
     rotate: int = 0                 # 90/180/270: turn everything clockwise (a portrait panel mounted sideways)
     mpv_args: list[str] = field(default_factory=lambda: [
         "mpv", "--vo=gpu", "--gpu-context=drm", "--hwdec=v4l2m2m-copy,auto-safe", "--fullscreen",
@@ -96,11 +115,16 @@ class Config:
         "--keep-open=no", "--msg-level=all=warn"])
     mpv_socket: str = "/run/mvpi/mpv.sock"
     mpv_max_mb: int = 400           # restart mpv above this much memory (the Pi 2 has 920 MB and freezes when it swaps)
+    mpv_quiet_mb: int = 300         # above this, restart it at a quiet moment: between two videos, when the song
+                                    # changes on the music page, or at once on the clock page (0: never)
     shm_dir: str = "/run/mvpi"       # not /dev/shm: logind empties that when the user's last SSH session ends
     ha_url: str = "http://homeassistant.local:8123"
     ha_poll_s: float = 5
     ha_verify_ssl: bool = True      # false: HTTPS without checking the certificate (incomplete chain)
     music_player: str = ""          # media_player.<this Pi's Music Assistant player>
+    ma_url: str = ""                # Music Assistant (deck.ma_url): the queue's next track on the music page
+    follow_ha_name: bool = True     # take the name of music_player's device in Home Assistant for the jukebox
+                                    # list and the Music Assistant speaker (`name` is the fallback)
     weather: str = ""               # weather.<entity>, optional
     pc_name: str = "HACKINTOSH"
     tile_s: int = 15                # music layout: each tile under the clock (notes, weather, NAS, backups) this long
@@ -140,6 +164,8 @@ class Config:
             for k, v in (raw.get(section) or {}).items():
                 key = {"music_player": "music_player", "weather": "weather"}.get(k, prefix + k)
                 flat[key] = v
+        if (raw.get("deck") or {}).get("ma_url") and "ma_url" not in flat:
+            flat["ma_url"] = raw["deck"]["ma_url"]
         return cls(**{k: v for k, v in flat.items() if k in cls.__dataclass_fields__})
 
 
@@ -175,6 +201,12 @@ class Agent:
         self.homelab: dict | None = None     # lcd_notifier's summary (+ "_at": when it came)
         self.printer: dict | None = None     # ha.printer_from_states while printing
         self.music: dict | None = None
+        self._ma = None                    # Music Assistant (mvdeck.ma), for the music page's up next
+        self._ma_pid: str | None = None
+        self._up_key, self._up_next, self._up_at = None, [], 0.0
+        self._restarting = False
+        self.name = cfg.name               # the name it goes by: Home Assistant's, when follow_ha_name
+        self._register_now = asyncio.Event()
         self.weather = ""
         self.mode = "idle"
         self._idle_at: float | None = None   # go back to the idle panel at this time
@@ -213,6 +245,9 @@ class Agent:
     # ------------------------------------------------------------------ commands from the jukebox
 
     async def play(self, body: dict) -> None:
+        if not self.mpv.ready.is_set():             # mpv restarting between two videos: wait for it
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.mpv.ready.wait(), 15)
         if not body.get("seek"):
             await self.pause_music()
         await self.mpv.set("pause", False)
@@ -293,6 +328,7 @@ class Agent:
                 await self.send("eof" if reason == "eof" else "error", reason=msg.get("file_error") or reason)
                 self.current = None
                 self._idle_at = time.monotonic() + 4  # the next video normally follows at once
+                self.quiet_restart("between two videos")
         elif ev == "property-change" and msg.get("name") == "pause" and cur:
             paused = bool(msg.get("data"))
             if paused != self.paused:
@@ -301,7 +337,7 @@ class Agent:
         elif ev == "mpv-started":
             self._shown = None                      # overlays are gone with the old mpv
             await self.set_mode(self.mode, force=True)
-        elif ev == "mpv-stopped" and cur:
+        elif ev == "mpv-stopped" and cur and not msg.get("planned"):
             await self.send("error", reason="mpv stopped")
             self.current = None
             self._idle_at = time.monotonic()        # back to the clock/music layout, no video follows
@@ -366,7 +402,7 @@ class Agent:
                          weather=self.weather, wx=self.wx, net=list(self.net),
                          cpu_hist=list(self.cpu_hist), page=self.idle_page(), homelab=self.fresh_homelab(), tile=self.music_tile(),
                          printer=self.printer, backgrounds=self.cfg.backgrounds or {},
-                         span=(self.cfg.width, self.cfg.video_width),
+                         span=(self.cfg.width, self.cfg.video_width), title_layer=self.cfg.title_slide,
                          notes=[n for n in self.notes if time.time() - n["at"] < 3600][::-1])
 
     def fresh_homelab(self) -> dict | None:
@@ -405,7 +441,7 @@ class Agent:
         key = (self.mode, x, w, data.now.strftime("%H:%M"), repr(data.pc), repr(data.video and {
             k: v for k, v in data.video.items() if k != "position"}),
             int((data.video or {}).get("position") or 0), repr(data.music and {
-                k: (int(v) if k == "position" and v else v) for k, v in data.music.items() if k != "cover"}),
+                k: (int(v) if k == "position" and v else v) for k, v in data.music.items() if k not in ("cover", "_at")}),
             data.toast, data.weather, repr(data.wx), self.mode == "idle" and (tuple(data.net[-2:]), data.page),
             repr(data.printer), self.mode == "music" and data.tile, repr([(n["title"], n["at"]) for n in data.notes]), repr(data.homelab and {k: v for k, v in data.homelab.items() if k not in ("_at", "time")}))
         if key == self._shown:
@@ -704,6 +740,109 @@ class Agent:
                 log.exception("clock")
                 self._clock = None
 
+    def _now_playing(self) -> tuple | None:
+        """(mode, key, meta, panel x, seconds left or None) of what the title lines show now."""
+        if self.mode == "video" and self.current:
+            m = self.current["meta"]
+            return "video", (id(self.current), m.get("artist"), m.get("title"), m.get("year")), m, \
+                self.cfg.video_width, None
+        if self.mode == "music" and self.music:
+            m = self.music
+            return "music", (m.get("title"), m.get("artist"), m.get("album")), m, 0, None
+        return None
+
+    async def _seconds_left(self, mode: str, m: dict) -> float | None:
+        dur = float(m.get("duration") or 0)
+        if dur <= 0:
+            return None
+        if mode == "video":
+            pos = float(m.get("start") or 0) + await self.position()
+        else:
+            pos = float(m.get("position") or 0)
+            if m.get("state") == "playing":
+                pos += time.monotonic() - float(m.get("_at") or time.monotonic())
+        return dur - pos if pos > 0 else None
+
+    async def title_loop(self) -> None:
+        """The now-playing lines (video: artist, title; music: title, artist, album) as their own layers:
+        drawn once per video or song, then only moved, sliding in one after the other from the left edge
+        of their column at the start and back out in the same order before the end."""
+        key, lines = None, []        # lines: [oid, path, (x, y, w, h), rows, lag, shown, width]
+        t_in, t_out, checked = 0.0, None, 0.0
+
+        async def hide_all():
+            for ln in lines:
+                if ln[5] is not None and ln[5] < ln[6]:
+                    with contextlib.suppress(MpvError):
+                        await self.mpv.command("overlay-remove", ln[0])
+                ln[5] = None
+
+        while True:
+            t = time.monotonic()
+            span_in = TITLE_IN_S + TITLE_LAG_S * max(0, len(lines) - 1)
+            span_out = TITLE_OUT_S + TITLE_LAG_S * max(0, len(lines) - 1)
+            moving = bool(lines) and (t - t_in < span_in if t_out is None else t - t_out < span_out)
+            await asyncio.sleep(1 / TITLE_FPS if moving else 0.2)
+            try:
+                now = time.monotonic()
+                np = self._now_playing() if self.cfg.title_slide and self.mpv.ready.is_set() else None
+                if np is None:
+                    await hide_all()
+                    key, lines = None, []
+                    continue
+                mode, k, m, px, _ = np
+                k = (mode,) + k
+                if k != key:                         # a new video or song: draw the lines once
+                    await hide_all()
+                    key, lines, t_out = k, [], None
+                    pw = self.cfg.width - px if mode == "video" else self.cfg.width
+                    specs = panelmod.title_lines(mode, m, (pw, self.cfg.height))
+                    for n, (oid, spec) in enumerate(zip(TITLE, specs)):
+                        img, pad = await asyncio.to_thread(panelmod.title_line_image, spec, self.fonts)
+                        bw, rows = img.size
+                        strip = Image.new("RGBA", (2 * bw, rows), (0, 0, 0, 0))   # [text | empty]: the
+                        strip.paste(img, (0, 0))                                   # window slides over it
+                        turned, _, _ = rotate_box(strip, 0, 0, self.cfg.width, self.cfg.height, self.cfg.rotate)
+                        buf = self._bufs[oid] = self._bufs.get(oid, 0) ^ 1
+                        path = os.path.join(self.cfg.shm_dir, f"mvpi-{oid}-{buf}.bgra")
+                        raw = await asyncio.to_thread(bgra, turned)
+                        Path(path).write_bytes(raw)
+                        win, bx, by = rotate_box(Image.new("L", (bw, rows)), px + spec[4], spec[5] - pad,
+                                                 self.cfg.width, self.cfg.height, self.cfg.rotate)
+                        lines.append([oid, path, (bx, by, win.width, win.height), rows, n * TITLE_LAG_S, None, bw])
+                    t_in, checked = now, 0.0
+                    span_out = TITLE_OUT_S + TITLE_LAG_S * max(0, len(lines) - 1)
+                if now - checked > 0.5:              # when it ends (follows pauses and seeks)
+                    checked = now
+                    left = await self._seconds_left(mode, m)
+                    lead = span_out + TITLE_GONE_S[mode]
+                    if t_out is None and left is not None and left <= lead:
+                        t_out = now
+                    elif t_out is not None and left is not None and left > lead + 2:
+                        t_out, t_in = None, now      # seeked back: in again
+                for ln in lines:
+                    oid, path, (bx, by, ww, wh), rows, lag, shown, bw = ln
+                    off_x = title_offset(bw, now, t_in + lag, None if t_out is None else t_out + lag)
+                    if off_x == shown:
+                        continue
+                    if off_x >= bw:                  # all behind the edge
+                        if shown is not None and shown < bw:
+                            with contextlib.suppress(MpvError):
+                                await self.mpv.command("overlay-remove", oid)
+                        ln[5] = off_x
+                        continue
+                    off, stride = strip_view(2 * bw, bw, rows, off_x, self.cfg.rotate)
+                    async with self._layers:
+                        if self.mode != mode:
+                            break
+                        with contextlib.suppress(MpvError):
+                            await self.mpv.command("overlay-add", oid, bx, by, path, off, "bgra", ww, wh, stride)
+                    ln[5] = off_x
+            except Exception:  # noqa: BLE001
+                log.exception("title")
+                key, lines = None, []
+                await asyncio.sleep(2)
+
     async def show_overlay(self, oid: int, img: Image.Image, x: int, y: int) -> None:
         """Hand mpv a picture to draw over the video (raw BGRA in shared memory). x, y: in the
         landscape layout; turned for the real screen when `rotate` is set."""
@@ -717,6 +856,8 @@ class Agent:
 
     async def caption(self, body: dict) -> None:
         """MTV-style caption over the lower left of the video, for a few seconds."""
+        if not self.cfg.video_caption:
+            return
         img = None
         if body.get("image") and self.session:
             try:
@@ -773,7 +914,7 @@ class Agent:
             self._disk_ids_at = time.monotonic()        # find the disks' real entity names (10 min apart)
             self._disk_ids = hamod.pc_disk_ids(await self.ha.entity_ids(), self.cfg.pc_prefix, disks)
         ids = hamod.pc_entities(self.cfg.pc_prefix, disks, self._disk_ids)
-        ids += [e for e in (self.cfg.music_player, self.cfg.weather) if e] + ["sun.sun"]
+        ids += [e for e in (self.cfg.weather,) if e] + ["sun.sun"]     # the music player: music_loop
         pp = self.cfg.printer_prefix
         if pp:
             ids.append(pp + "print_status")              # the other printer sensors only while it prints
@@ -791,16 +932,110 @@ class Agent:
             self._fc = await self.ha.forecast(self.cfg.weather)
         self.wx = hamod.weather_info(st.get(self.cfg.weather), st.get("sun.sun"), self._fc) \
             if self.cfg.weather else None
+        if not self.current and self.mode != "video":
+            await self.set_mode(self.rest_mode())
+
+    async def update_music(self, st: dict | None) -> None:
+        """This Pi's Music Assistant player, read every second (music_loop): a new track shows at once."""
         was_playing = bool(self.music and self.music.get("state") == "playing")
-        music = hamod.music_from_state(st.get(self.cfg.music_player)) if self.cfg.music_player else None
+        music = hamod.music_from_state(st)
         if music:
-            music["cover"] = await self.ha.image(music.pop("picture", ""))
+            music["cover"] = await self.ha.image(music.pop("picture", ""))   # cached per picture
+            music["_at"] = time.monotonic()           # when position was true (the title slides use it)
+            old = self.music or {}
+            same = all(old.get(k) == music.get(k) for k in ("title", "artist", "album"))
+            if same and time.monotonic() - self._up_at < 5:
+                music["up_next"] = old.get("up_next") or []
+            else:                                     # a new track, or 5 s on: the queue again
+                self._up_at = time.monotonic()
+                music["up_next"] = await self.music_up_next(music.get("player") or "", music.get("queue") or "")
+        new_track = bool(music and self.music and any(
+            (self.music or {}).get(k) != music.get(k) for k in ("title", "artist", "album")))
         self.music = music
+        if new_track and not self.current:
+            self.quiet_restart("the song changed")
         if music and music["state"] == "playing" and not was_playing and self.current and not self.paused:
             log.info("Music started on this Pi: pausing the video")
             await self.pause(True)          # the jukebox hears "paused" and shows it in HA
         if not self.current and self.mode != "video":
             await self.set_mode(self.rest_mode())
+
+    def quiet_restart(self, why: str) -> None:
+        """Restart mpv now if it has grown past mpv_quiet_mb and no video is playing (see mpv_quiet_mb)."""
+        if not self.cfg.mpv_quiet_mb or self.current or self._restarting:
+            return
+        mb = getattr(self.mpv, "rss", lambda: 0)()
+        if mb <= self.cfg.mpv_quiet_mb:
+            return
+        log.info("mpv uses %d MB: restarting it now (%s)", mb, why)
+        self._restarting = True
+        self.mpv.ready.clear()          # a play arriving now waits for the new mpv (play() waits on ready)
+
+        async def go():
+            try:
+                await self.mpv.restart()
+            finally:
+                self._restarting = False
+        t = asyncio.ensure_future(go())
+        self._bg.add(t)
+        t.add_done_callback(self._bg.discard)
+
+    async def quiet_loop(self) -> None:
+        """On the clock page nothing is lost by a restart: check every 30 s."""
+        while True:
+            await asyncio.sleep(30)
+            if self.mode == "idle" and not self.current and not self.music:
+                self.quiet_restart("clock page")
+
+    async def music_loop(self) -> None:
+        while True:
+            await asyncio.sleep(MUSIC_POLL_S)
+            if not (self.ha and self.cfg.music_player):
+                continue
+            try:
+                await self.update_music(await self.ha.state(self.cfg.music_player))
+            except Exception:  # noqa: BLE001
+                log.exception("Music player poll failed")
+                await asyncio.sleep(5)
+
+    async def music_up_next(self, player: str, queue_id: str = "") -> list[str]:
+        """The next tracks in this Pi's Music Assistant queue, as "Artist – Title" (like the jukebox's).
+        queue_id: from Home Assistant (active_queue); else the player is found by its name in MA, which
+        can differ from HA's (HA adds the area: "Den Bar Screen")."""
+        token = os.environ.get("MA_TOKEN", "").strip()
+        if not (self.cfg.ma_url and token and (player or queue_id) and self.session):
+            return []
+        from mvdeck.ma import MaError, MusicAssistant
+        try:
+            if self._ma is None:
+                self._ma = MusicAssistant(self.cfg.ma_url, token, self.session, timeout=5)
+            if queue_id:
+                self._ma_pid = queue_id
+            if not self._ma_pid:
+                found = await self._ma.players([player])
+                self._ma_pid = found[0]["player_id"] if found else None
+            if not self._ma_pid:
+                return []
+            q = await self._ma.queue(self._ma_pid)
+            ci = q.get("current_index")
+            if ci is None or int(q.get("items") or 0) <= ci + 1:
+                return []
+            key = (q.get("queue_id"), ci, q.get("items"))
+            if key != self._up_key:
+                items = await self._ma.queue_items(q.get("queue_id") or self._ma_pid, ci + 1, 3)
+                out = []
+                for it in items:
+                    mi = it.get("media_item") or {}
+                    artist = ", ".join(a.get("name") for a in mi.get("artists") or []
+                                       if isinstance(a, dict) and a.get("name"))
+                    title = str(mi.get("name") or it.get("name") or "")
+                    out.append(f"{artist} – {title}" if artist else title)
+                self._up_key, self._up_next = key, out
+            return self._up_next
+        except MaError as err:
+            log.debug("Music Assistant queue: %s", err)
+            self._ma_pid = None
+            return []
 
     async def ha_loop(self) -> None:
         while True:
@@ -821,18 +1056,59 @@ class Agent:
             except Exception:  # noqa: BLE001
                 log.exception("Drawing the panel failed")
 
+    async def name_loop(self) -> None:
+        """Follow the name given in Home Assistant to this Pi's Music Assistant speaker (music_player):
+        the jukebox lists the Pi under it, and the speaker gets it in Music Assistant (its own name,
+        squeezelite's, stays the default there). Checked every minute."""
+        await asyncio.sleep(10)
+        while True:
+            try:
+                if self.cfg.follow_ha_name and self.ha and self.cfg.music_player:
+                    st = await self.ha.state(self.cfg.music_player)
+                    a = (st or {}).get("attributes") or {}
+                    name = str(a.get("friendly_name") or "").strip()[:40]
+                    if name and name != self.name:
+                        log.info("Name from Home Assistant: %s (was %s)", name, self.name)
+                        self.name = name
+                        self._register_now.set()
+                    if name and a.get("active_queue"):
+                        await self.ma_name(str(a["active_queue"]), name)
+            except Exception:  # noqa: BLE001
+                log.exception("Following Home Assistant's name")
+            await asyncio.sleep(60)
+
+    async def ma_name(self, player_id: str, name: str) -> None:
+        """Give the speaker this name in Music Assistant, if it has another."""
+        token = os.environ.get("MA_TOKEN", "").strip()
+        if not (self.cfg.ma_url and token and self.session):
+            return
+        from mvdeck.ma import MaError, MusicAssistant
+        if self._ma is None:
+            self._ma = MusicAssistant(self.cfg.ma_url, token, self.session, timeout=5)
+        try:
+            c = await self._ma("config/players/get", player_id=player_id) or {}
+            if (c.get("name") or c.get("default_name")) == name:
+                return
+            await self._ma("config/players/save", player_id=player_id, values={"name": name})
+            log.info("Music Assistant speaker %s renamed %s", player_id, name)
+        except MaError as err:
+            log.warning("Renaming the Music Assistant speaker: %s", err)
+
     async def register_loop(self) -> None:
-        """Announce this player to the jukebox every minute (like the Kodi add-on)."""
+        """Announce this player to the jukebox every minute (like the Kodi add-on), and at once when its
+        name changes."""
         while True:
             try:
                 async with self.session.post(f"{self.cfg.jukebox_url.rstrip('/')}/register", json={
-                        "name": self.cfg.name, "type": "pi", "port": self.cfg.port, "custom_name": True},
+                        "name": self.name, "type": "pi", "port": self.cfg.port, "custom_name": True},
                         timeout=aiohttp.ClientTimeout(total=10)) as r:
                     if r.status != 200:
                         log.warning("Jukebox refused the registration: HTTP %s", r.status)
             except (aiohttp.ClientError, asyncio.TimeoutError) as err:
                 log.info("Jukebox not reachable at %s (%s)", self.cfg.jukebox_url, err.__class__.__name__)
-            await asyncio.sleep(60)
+            self._register_now.clear()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._register_now.wait(), 60)
 
     async def leave(self) -> None:
         with contextlib.suppress(Exception):
@@ -908,7 +1184,7 @@ class Agent:
         vol = None
         with contextlib.suppress(MpvError):
             vol = await self.mpv.get("volume", None)
-        return web.json_response({"name": self.cfg.name, "state": state,
+        return web.json_response({"name": self.name, "state": state,
                                   "id": self.current["id"] if self.current else None,
                                   "position": await self.position(), "mode": self.mode,
                                   "music": bool(self.music), "video": video,
@@ -972,7 +1248,8 @@ class Agent:
         tasks = [asyncio.create_task(c) for c in (self.mpv.run(), self.ha_loop(), self.panel_loop(),
                                                   self.register_loop(), self.anim_loop(),
                                                   self.scene_loop(), self.clock_loop(), self.meter_loop(),
-                                                  self.media_loop())]
+                                                  self.media_loop(), self.title_loop(), self.music_loop(),
+                                                  self.name_loop(), self.quiet_loop())]
         try:
             await asyncio.gather(*tasks)
         finally:

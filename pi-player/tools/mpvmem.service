@@ -1,0 +1,7 @@
+[Unit]
+Description=Log mpv's memory (mpvmem.py, see mpvmem.timer)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/mvpi/tools/mpvmem.py log
+Nice=10

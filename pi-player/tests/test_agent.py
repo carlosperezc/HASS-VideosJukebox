@@ -568,3 +568,189 @@ def test_video_bezel(tmp_path):
     assert b > r                                                # the panel: its right half
     plain = video_bezel(PanelData(), (960, 480))
     assert plain.getpixel((2, 2))[3] == 255 and plain.getpixel((480, 240))[3] == 0
+
+
+def test_title_slides_in_and_out():
+    from mvpi.agent import TITLE_IN_S, TITLE_OUT_S, title_offset
+    assert title_offset(600, 10.0, 10.0, None) == 600                 # starts behind the edge
+    assert 0 < title_offset(600, 10.0 + TITLE_IN_S / 2, 10.0, None) < 600
+    assert title_offset(600, 10.0 + TITLE_IN_S, 10.0, None) == 0     # in place
+    assert title_offset(600, 50.0, 10.0, 50.0) == 0                  # going out
+    assert title_offset(600, 50.0 + TITLE_OUT_S, 10.0, 50.0) == 600  # gone
+
+
+
+def test_title_lines_fit_their_pictures():
+    """Each sliding line is its own picture: letters inside, nothing cut at the top or bottom."""
+    from mvpi import panel
+    from mvpi.panel import Fonts
+    f = Fonts()
+    v = {"artist": "Gyllenhaal Jg", "title": "Quit Playing Games (With My Heart)", "year": 1997, "album": "Ägypten"}
+    for mode, size, n in (("video", (960, 480), 2), ("music", (1920, 480), 3)):
+        lines = panel.title_lines(mode, v, size)
+        assert len(lines) == n
+        for line in lines:
+            img, pad = panel.title_line_image(line, f)
+            a = img.getchannel("A")
+            assert img.size[0] == line[6] and a.getextrema()[1] == 255
+            assert max(a.getpixel((x, 0)) for x in range(img.width)) == 0               # room above
+            assert max(a.getpixel((x, img.height - 1)) for x in range(img.width)) == 0  # and below
+
+
+def test_music_page_cover_rounded_and_up_next():
+    from datetime import datetime
+    from PIL import Image
+    from mvpi import panel
+    from mvpi.panel import Fonts, PanelData
+    art = panel.rounded_cover(Image.new("RGB", (300, 300), (200, 30, 30)), 420)
+    assert art.getpixel((0, 0))[3] == 0 and art.getpixel((210, 210))[3] == 255     # corners cut
+    m = {"state": "playing", "title": "Song", "artist": "Band", "album": "LP", "position": 10, "duration": 200,
+         "cover": Image.new("RGB", (300, 300), (200, 30, 30)), "up_next": ["Other Band – Next Song"]}
+    img = panel.render("music", PanelData(now=datetime(2026, 12, 20, 20, 0), music=m, title_layer=True),
+                       Fonts(), (1920, 480))
+    assert img.size == (1920, 480)
+
+
+def test_music_up_next_reads_the_queue(tmp_path):
+    from mvpi.agent import Agent, Config
+    calls = []
+
+    class FakeMA:
+        async def players(self, only):
+            calls.append(("players", only))
+            return [{"player_id": "aa:bb", "_name": "Bar screen"}]
+
+        async def queue(self, pid):
+            return {"queue_id": "aa:bb", "current_index": 4, "items": 9}
+
+        async def queue_items(self, qid, offset, limit):
+            calls.append(("items", offset))
+            return [{"media_item": {"name": "Next Song", "artists": [{"name": "Other Band"}]}},
+                    {"name": "Loose Track"}]
+    import os
+    a = Agent(Config(ma_url="http://ma:8095", shm_dir=str(tmp_path)))
+    a.session = object()
+    a._ma = FakeMA()
+    os.environ["MA_TOKEN"] = "x"
+    try:
+        first = asyncio.run(a.music_up_next("Bar screen"))
+        again = asyncio.run(a.music_up_next("Bar screen"))
+    finally:
+        del os.environ["MA_TOKEN"]
+    assert first == again == ["Other Band – Next Song", "Loose Track"]
+    assert calls == [("players", ["Bar screen"]), ("items", 5)]          # the queue's items read once
+
+
+def test_new_track_shows_at_once_and_queue_is_not_read_every_second(tmp_path):
+    from mvpi.agent import Agent, Config
+    a = Agent(Config(shm_dir=str(tmp_path)))
+    reads = []
+
+    class FakeHA:
+        async def image(self, path):
+            return None
+    a.ha = FakeHA()
+
+    async def up_next(player, queue_id=""):
+        reads.append(player)
+        return ["B – Next"]
+    a.music_up_next = up_next
+
+    async def nothing(*_a, **_k):
+        return None
+    a.set_mode = nothing
+
+    def st(title):
+        return {"state": "playing", "attributes": {"media_title": title, "media_artist": "A", "friendly_name": "Bar screen",
+                                                   "media_position": 1, "media_duration": 200}}
+
+    async def go():
+        await a.update_music(st("One"))
+        await a.update_music(st("One"))                 # a second later: same track
+        await a.update_music(st("Two"))                 # the next track: read the queue at once
+    asyncio.run(go())
+    assert reads == ["Bar screen", "Bar screen"]
+    assert a.music["title"] == "Two" and a.music["up_next"] == ["B – Next"]
+
+
+def test_up_next_uses_home_assistants_queue_id(tmp_path):
+    """HA names the player "Den Bar Screen", MA "Bar screen": the queue id from HA is used as is."""
+    from mvpi.agent import Agent, Config
+
+    class FakeMA:
+        async def players(self, only):
+            return []
+
+        async def queue(self, pid):
+            assert pid == "aa:bb:cc:00:11:22"
+            return {"queue_id": pid, "current_index": 0, "items": 2}
+
+        async def queue_items(self, qid, offset, limit):
+            return [{"media_item": {"name": "Next", "artists": [{"name": "Band"}]}}]
+    import os
+    a = Agent(Config(ma_url="http://ma:8095", shm_dir=str(tmp_path)))
+    a.session, a._ma = object(), FakeMA()
+    os.environ["MA_TOKEN"] = "x"
+    try:
+        got = asyncio.run(a.music_up_next("Den Bar Screen", "aa:bb:cc:00:11:22"))
+    finally:
+        del os.environ["MA_TOKEN"]
+    assert got == ["Band – Next"]
+
+
+def test_ma_speaker_takes_home_assistants_name(tmp_path):
+    from mvpi.agent import Agent, Config
+    calls = []
+    current = {"name": None, "default_name": "Bar screen"}
+
+    async def fake_ma(command, **args):
+        calls.append(command)
+        if command == "config/players/get":
+            return dict(current)
+        current["name"] = args["values"]["name"]
+    import os
+    a = Agent(Config(ma_url="http://ma:8095", shm_dir=str(tmp_path)))
+    a.session, a._ma = object(), fake_ma
+    os.environ["MA_TOKEN"] = "x"
+    try:
+        asyncio.run(a.ma_name("aa:bb", "Den Bar Screen"))
+        asyncio.run(a.ma_name("aa:bb", "Den Bar Screen"))       # already named: nothing saved
+    finally:
+        del os.environ["MA_TOKEN"]
+    assert calls == ["config/players/get", "config/players/save", "config/players/get"]
+    assert current["name"] == "Den Bar Screen"
+
+
+def test_mpv_restarts_only_between_videos_when_big(tmp_path):
+    from mvpi.agent import Agent, Config
+
+    class FakeMpv:
+        def __init__(self):
+            self.ready, self.restarts, self.mb = asyncio.Event(), 0, 350
+            self.ready.set()
+
+        def rss(self):
+            return self.mb
+
+        async def restart(self):
+            self.restarts += 1
+            self.ready.set()
+
+    async def run():
+        m = FakeMpv()
+        a = Agent(Config(shm_dir=str(tmp_path)), mpv=m)
+        a.current = {"id": 1, "meta": {}, "entry": 1}
+        a.quiet_restart("test")                 # a video is playing: never
+        await asyncio.sleep(0)
+        assert m.restarts == 0
+        a.current = None
+        m.mb = 250
+        a.quiet_restart("test")                 # small: no need
+        await asyncio.sleep(0)
+        assert m.restarts == 0
+        m.mb = 350
+        a.quiet_restart("between two videos")
+        assert not m.ready.is_set()             # a play arriving now waits
+        await asyncio.sleep(0.01)
+        assert m.restarts == 1 and m.ready.is_set() and not a._restarting
+    asyncio.run(run())

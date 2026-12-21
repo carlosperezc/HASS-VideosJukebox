@@ -176,7 +176,8 @@ def music_from_state(st: dict | None, now: datetime | None = None) -> dict | Non
         pos = min(float(pos), float(dur))
     return {"state": st["state"], "title": a.get("media_title") or "", "artist": a.get("media_artist") or "",
             "album": a.get("media_album_name") or "", "position": pos, "duration": dur,
-            "picture": a.get("entity_picture") or "", "player": a.get("friendly_name") or ""}
+            "picture": a.get("entity_picture") or "", "player": a.get("friendly_name") or "",
+            "queue": a.get("active_queue") or ""}       # Music Assistant's queue id (its player id)
 
 
 def weather_text(st: dict | None) -> str:
