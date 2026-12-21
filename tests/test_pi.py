@@ -220,3 +220,16 @@ def test_register_through_engine(tmp_path):
         ans = await e.on_register("10.0.0.9", {"name": "Bar screen", "port": 8090, "type": "pi"})
         assert ans["ok"] and e.players.get("10.0.0.9").kind == "pi"
     asyncio.run(run())
+
+
+def test_ffmpeg_pads_every_video_to_one_size():
+    from mvjukebox.config import PiSettings
+    s = PiSettings()
+    vf = ffmpeg_args(s, "/v/a.mkv")[ffmpeg_args(s, "/v/a.mkv").index("-vf") + 1]
+    assert "pad=854:480:(ow-iw)/2:(oh-ih)/2:black" in vf
+    s.fit = "stretch"
+    vf = ffmpeg_args(s, "/v/a.mkv")[ffmpeg_args(s, "/v/a.mkv").index("-vf") + 1]
+    assert vf.startswith("scale=w=854:h=480,setsar=1") and "pad=" not in vf
+    s.fit = "keep"
+    vf = ffmpeg_args(s, "/v/a.mkv")[ffmpeg_args(s, "/v/a.mkv").index("-vf") + 1]
+    assert "pad=" not in vf and "decrease" in vf

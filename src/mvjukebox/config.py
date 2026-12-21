@@ -71,6 +71,10 @@ class PiSettings:
     stream_url: str = ""        # how the Pi reaches the jukebox; empty = song_info.public_url (CAPTION_URL)
     width: int = 854            # the video is scaled to fit in width x height
     height: int = 480
+    # Every video comes out exactly width x height, so the Pi's hardware decoder keeps its buffers (each
+    # new picture size leaked ~50 MB in mpv): pad = black bars around it | stretch = fills it (for a
+    # screen with video_stretch on) | keep = its own proportions, sizes vary (the old way)
+    fit: str = "pad"
     video_bitrate: str = "2500k"
     audio_bitrate: str = "192k"
     encoder: str = "auto"       # auto (VAAPI if it works, else x264) | vaapi | x264

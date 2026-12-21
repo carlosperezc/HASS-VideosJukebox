@@ -63,8 +63,13 @@ def audio_filter(s: PiSettings, measured: dict | None = None) -> str:
 def ffmpeg_args(s: PiSettings, src: str, start: float = 0.0, vaapi: bool = False,
                 measured: dict | None = None) -> list[str]:
     """The ffmpeg command line converting src (from `start` seconds) to an H.264 MPEG-TS stream."""
-    fit = (f"scale=w={s.width}:h={s.height}:force_original_aspect_ratio=decrease"
-           f":force_divisible_by=2")
+    if s.fit == "stretch":
+        fit = f"scale=w={s.width}:h={s.height},setsar=1"
+    else:
+        fit = (f"scale=w={s.width}:h={s.height}:force_original_aspect_ratio=decrease"
+               f":force_divisible_by=2")
+        if s.fit != "keep":
+            fit += f",pad={s.width}:{s.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
     args = [s.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin"]
     if vaapi:
         args += ["-vaapi_device", s.vaapi_device]
