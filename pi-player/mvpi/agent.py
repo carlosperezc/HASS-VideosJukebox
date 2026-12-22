@@ -423,7 +423,7 @@ class Agent:
         toast = self.toast if time.monotonic() < self.toast_until else None
         return PanelData(now=datetime.now(), pc=self.pc, video=video, music=self.music, toast=toast,
                          weather=self.weather, wx=self.wx, net=list(self.net),
-                         cpu_hist=list(self.cpu_hist), page=self.idle_page(), homelab=self.fresh_homelab(), tile=self.music_tile(),
+                         cpu_hist=list(self.cpu_hist), page=self.idle_page(), card=self.main_card(), homelab=self.fresh_homelab(), tile=self.music_tile(),
                          printer=self.printer, backgrounds=self.cfg.backgrounds or {},
                          span=(self.cfg.width, self.cfg.video_width), title_layer=self.cfg.title_slide,
                          notes=[n for n in self.notes if time.time() - n["at"] < 3600][::-1])
@@ -447,10 +447,23 @@ class Agent:
             return 0
         return pages[int(time.monotonic() // self.cfg.idle_page_s) % len(pages)]
 
+    def main_card(self) -> str:
+        """The card beside the clock on idle page 0: the weather, then the agenda for the second half of the
+        page's turn (idle_page_s: 0, the page never turns: every tile_s)."""
+        from mvpi import gadgets
+        if not gadgets.agenda_left(self.fresh_homelab(), datetime.now()):
+            return "weather"
+        turn = self.cfg.idle_page_s / 2 if self.cfg.idle_page_s > 0 else self.cfg.tile_s
+        if turn <= 0:
+            return "weather"
+        return "agenda" if int(time.monotonic() // turn) % 2 else "weather"
+
     def music_tile(self) -> str:
         """What the music layout shows under the clock, in turn, tile_s seconds each."""
+        from mvpi import gadgets
         lab = self.fresh_homelab() or {}
-        tiles = ["notes"] + (["weather"] if self.wx else []) + (["nas"] if lab.get("pools") else []) + (
+        tiles = ["notes"] + (["weather"] if self.wx else []) + (
+            ["agenda"] if gadgets.agenda_left(lab, datetime.now()) else []) + (["nas"] if lab.get("pools") else []) + (
             ["shares"] if lab.get("shares") else []) + (["backups"] if lab.get("jobs") or lab.get("bkdisks") else [])
         if self.cfg.tile_s <= 0:
             return "notes"
@@ -465,7 +478,7 @@ class Agent:
             k: v for k, v in data.video.items() if k != "position"}),
             int((data.video or {}).get("position") or 0), repr(data.music and {
                 k: (int(v) if k == "position" and v else v) for k, v in data.music.items() if k not in ("cover", "_at")}),
-            data.toast, data.weather, repr(data.wx), self.mode == "idle" and (tuple(data.net[-2:]), data.page),
+            data.toast, data.weather, repr(data.wx), self.mode == "idle" and (tuple(data.net[-2:]), data.page, data.card),
             repr(data.printer), self.mode == "music" and data.tile, repr([(n["title"], n["at"]) for n in data.notes]), repr(data.homelab and {k: v for k, v in data.homelab.items() if k not in ("_at", "time")}))
         if key == self._shown:
             return

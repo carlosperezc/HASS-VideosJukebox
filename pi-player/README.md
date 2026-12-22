@@ -36,14 +36,15 @@ Built for a **Raspberry Pi 2** and a **1920x462 bar screen**:
 - **Idle pages** (turning every `idle_page_s`): clock / weather / network / PC; the PC details while the PC
   is on; **Home lab** (display3's systems tiles and backups lines), **NAS** (pools, shares, disk
   temperatures) and **Backups** (jobs, backup disks), all from lcd_notifier's retained `lcd/summary`,
-  while it comes. While the 3D printer prints, its progress replaces weather and network.
+  while it comes. On the main page the weather card gives way to the **agenda** (date, time, title of the
+  coming events, `agenda` in `lcd/summary`) for the second half of its turn. While the 3D printer prints, its progress replaces weather and network.
   The main page (clock, weather, network, PC), the music and video layouts, PC details, Home lab, NAS and Backups pages can each have
   a background photo (`backgrounds:` in
   the config: one path per page, plus `dim`, `blur` and `glass`). It is scaled to cover the page,
   softened and darkened, and each section of the page sits on a frosted glass panel over it. Replace the file to change it; a missing file leaves the plain colour. While a video plays, the video photo spans the whole screen and the video sits in a
   rounded frame cut from it, like the panel beside it (`video_bezel`, on by default).
 - **Music column.** While music plays, the right column turns every `tile_s` (15 s) through notes + PC,
-  weather, NAS, shares and backups.
+  weather, agenda, NAS, shares and backups.
 - **Music.** squeezelite makes the Pi a Music Assistant player on the USB audio adapter. A video pauses
   the music; music started from Music Assistant pauses the video (shown as paused in HA).
 

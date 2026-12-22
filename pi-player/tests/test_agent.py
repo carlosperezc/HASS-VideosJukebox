@@ -424,6 +424,39 @@ def test_reminders_have_their_own_icon_and_colour(tmp_path):
     assert render("idle", PanelData(toast=("t", "x", "info", "bin")), Fonts(), (1920, 462)).getpixel((25, 40)) == ACCENT
 
 
+def test_agenda_card_takes_turns_with_the_weather(tmp_path):
+    """The events of lcd_notifier's summary in the weather's card: idle page 0 and the music column."""
+    import mvpi.agent as am
+    from mvpi import gadgets as g
+    from mvpi.panel import Fonts, PanelData, render
+    now = am.datetime.now()
+    t = now.timestamp()
+    ev = lambda title, a, b, **k: {"title": title, "start": t + a * 3600, "end": t + b * 3600, "all_day": False, **k}
+    lab = {"agenda": [ev("over", -3, -2), ev("Dentist", 1, 2), ev("Holiday", 48, 72, all_day=True), {"title": "bad"}]}
+    assert [e["title"] for e in g.agenda_left(lab, now)] == ["Dentist", "Holiday"]
+    agent = Agent(Config(shm_dir=str(tmp_path), idle_page_s=20, tile_s=15), mpv=FakeMpv())
+    agent.wx = {"cond": "rainy", "temp": 4}
+    real = am.time.monotonic
+    base = (int(real()) // 1200 + 1) * 1200            # the start of a turn of page 0 and of the tiles
+    def at(s):
+        am.time.monotonic = lambda: base + s
+        agent.homelab = agent.homelab and {**agent.homelab, "_at": base}
+        return agent.main_card(), agent.music_tile()
+    try:
+        assert at(15) == ("weather", "weather")        # no events: the weather keeps the card
+        agent.homelab = dict(lab)
+        assert [at(s)[0] for s in (0, 9, 10, 19)] == ["weather", "weather", "agenda", "agenda"]
+        assert "agenda" in {at(s)[1] for s in range(0, 60, 15)}
+    finally:
+        am.time.monotonic = real
+    img = render("idle", PanelData(now=now, wx=agent.wx, homelab=lab, card="agenda"), Fonts(), (1920, 462))
+    assert "scene" not in img.info and img.getpixel((660, 14)) == g.AGENDA      # no weather animation under it
+    img = render("idle", PanelData(now=now, wx=agent.wx, homelab={"agenda": lab["agenda"][:1]}, card="agenda"),
+                 Fonts(), (1920, 462))
+    assert "scene" in img.info                          # nothing left to show: the weather again
+    render("music", PanelData(now=now, music={"title": "x"}, homelab=lab, tile="agenda"), Fonts(), (1920, 462))
+
+
 def test_panel_screenshot(tmp_path):
     from PIL import Image
     agent = Agent(Config(shm_dir=str(tmp_path), width=1920, height=462), mpv=FakeMpv())

@@ -74,7 +74,8 @@ class PanelData:
     page: int = 0                   # idle layout: 0 clock/weather/network/PC, 1 PC details, 2 home lab
     homelab: dict | None = None     # lcd_notifier's summary: systems, problems, backups
     printer: dict | None = None     # the 3D printer while it prints (ha.printer_from_states)
-    tile: str = "notes"             # music layout, under the clock: notes, weather, nas, shares or backups
+    card: str = "weather"           # idle page 0, the card beside the clock: weather or agenda
+    tile: str = "notes"             # music layout, under the clock: notes, weather, agenda, nas, shares or backups
     span: tuple = ()                    # (screen width, video width): video mode's photo spans the whole screen
     title_layer: bool = False           # video and music: the agent slides the title lines in as their own layers
     backgrounds: dict = field(default_factory=dict)   # config "backgrounds": photo per full-width page, dim, blur
@@ -596,7 +597,10 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
     else:
         for sx in (400, 925, 1395):
             p.d.line((sx, 30, sx, h - 30), fill=sep, width=1)
-        if data.wx:                                # on its photo, animated (scenes.py)
+        events = g.agenda_left(data.homelab, data.now) if data.card == "agenda" else []
+        if events:
+            g.agenda_card(p, events, data.now, 410, 14, 505, h - 28)
+        elif data.wx:                              # on its photo, animated (scenes.py)
             g.weather_scene(p, data.wx, data.now, 410, 14, 505, h - 28, "idle",
                             None if img.info.get("photo") else (6, 8, 12),
                             animate=not toast_note(data))
@@ -730,6 +734,8 @@ def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") 
     elif data.tile == "weather" and data.wx:       # else the tiles in turn (agent.music_tile)
         g.weather_scene(p, data.wx, data.now, rx - 16, 180, col - 8, h - 200, "tile",
                         None if img.info.get("photo") else BG)
+    elif data.tile == "agenda" and g.agenda_left(lab, data.now):
+        g.agenda_card(p, g.agenda_left(lab, data.now), data.now, rx - 16, 180, col - 8, h - 200)
     elif data.tile == "nas" and lab.get("pools"):
         g.tile_nas(p, lab, rx, 186, col - 40, h - 206)
     elif data.tile == "shares" and lab.get("shares"):

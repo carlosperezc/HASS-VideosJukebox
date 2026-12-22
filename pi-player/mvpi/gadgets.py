@@ -733,6 +733,61 @@ def weather_scene(p: Painter, wx: dict, now: datetime, x, y, w, h, kind: str, ou
         p.img.info["scene"] = spec
 
 
+AGENDA = (180, 140, 255)          # accent of the agenda card
+AGENDA_CARD = (30, 26, 46)
+
+
+def agenda_left(lab: dict | None, now: datetime) -> list[dict]:
+    """The events of lcd_notifier's summary that are not over yet."""
+    t = now.timestamp()
+    out = []
+    for e in (lab or {}).get("agenda") or []:
+        try:
+            if max(float(e["end"]), float(e["start"]) + 1) > t:
+                out.append(e)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _day_name(start: datetime, now: datetime) -> str:
+    n = (start.date() - now.date()).days
+    return "Today" if n <= 0 else "Tomorrow" if n == 1 else f"{start:%a} {start.day} {start:%b}"
+
+
+def agenda_card(p: Painter, events: list, now: datetime, x, y, w, h) -> None:
+    """The coming events in a card like the weather's: date (once per day), time, title on up to 2 lines."""
+    from .panel import alert_icon, wrap
+    p.d.rounded_rectangle((x, y, x + w, y + h), 18, fill=AGENDA_CARD, outline=AGENDA, width=2)
+    alert_icon(p, "calendar", "info", x + 34, y + 30, 32, bg=AGENDA_CARD, color="#%02x%02x%02x" % AGENDA)
+    p.text((x + 60, y + 18), "AGENDA", 22, AGENDA, bold=True)
+    rows = []
+    for e in events[:10]:                               # more never fit
+        start = datetime.fromtimestamp(float(e["start"]))
+        when = "all day" if e.get("all_day") else "now" if start <= now else start.strftime("%H:%M")
+        rows.append((_day_name(start, now), when, str(e.get("title") or "")))
+    wide = lambda i, bold: max(int(p.d.textlength(r[i], font=p.f.get(20, bold))) for r in rows)
+    x0 = x + 18                                         # date, time, title: columns as wide as their texts
+    x1 = x0 + wide(0, True) + 14
+    x2 = x1 + wide(1, False) + 14
+    tw = x + w - 16 - x2
+    ry, bottom, last = y + 58, y + h - 10, None
+    for day, when, title in rows:
+        lines = wrap(p, title, 22, tw, 2)
+        rh = 28 * max(1, len(lines)) + 12
+        if ry + rh > bottom:
+            break
+        if day != last:
+            if last is not None:
+                p.d.line((x0, ry - 5, x + w - 18, ry - 5), fill=(62, 54, 88), width=1)
+            p.text((x0, ry + 1), day, 20, AGENDA if day in ("Today", "Tomorrow") else TEXT, bold=True)
+            last = day
+        p.text((x1, ry + 1), when, 20, GREY)
+        for i, ln in enumerate(lines):
+            p.text((x2, ry + 28 * i), ln, 22, TEXT, width=tw)
+        ry += rh
+
+
 @animated
 def tile_nas(p: Painter, lab: dict, x, y, w, h) -> None:
     pools, disks = lab.get("pools") or [], lab.get("disks") or []
