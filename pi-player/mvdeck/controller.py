@@ -68,6 +68,7 @@ class Config:
     pc: dict = field(default_factory=dict)             # the PC page; empty = no PC page
     pages: list[dict] = field(default_factory=list)    # Home Assistant pages: {name, keys: [...]}, after PC
     agent_url: str = "http://127.0.0.1:8090"           # the bar screen's agent: what video the jukebox plays here
+    icons: str = "forge"                               # icon set: a folder of mvdeck/icons, or a path; "" = drawn
 
 
 class Controller:
@@ -692,13 +693,13 @@ class Controller:
                 on = p.get("player_id") == self.pid
                 state = {"playing": "playing", "paused": "paused"}.get(p.get("state") or "", "")
                 out.append(ui.key_text(f, p["_name"], "selected" if on else state, on=on,
-                                       tint="blue" if on else "slate"))
+                                       tint="blue" if on else "slate", framed=True))
             while len(out) < (6 if more else 7):
                 out.append(ui.key_blank())
             if more:
                 out.append(ui.key_text(f, "More", "%d/%d" % (self.spk_page + 1, (len(self.players) + 5) // 6),
-                                       tint="indigo"))
-            out.append(ui.key_icon(f, "back", "Back", tint="slate", off_tint=None))
+                                       tint="indigo", framed=True))
+            out.append(ui.key_icon(f, "back", "Back", tint="slate", off_tint=None, framed=True))
             return out
         if self.vmode():
             v = self.video
@@ -721,7 +722,8 @@ class Controller:
             ui.key_icon(f, "prev", tint="purple", off_tint=None),
             ui.key_icon(f, "pause" if playing else "play", tint="pink", off_tint=None),
             ui.key_icon(f, "next", tint="purple", off_tint=None),
-            ui.key_text(f, self.pl.get("_name") or "No speaker", "speaker", dim=not self.pl, tint="blue"),
+            ui.key_text(f, self.pl.get("_name") or "No speaker", "speaker", dim=not self.pl, tint="blue",
+                       framed=True),
             ui.key_icon(f, "shuffle", "Shuffle", on=bool(self.q.get("shuffle_enabled")), tint="violet"),
             ui.key_icon(f, "repeat1" if rep == "one" else "repeat", {"off": "Repeat", "all": "All", "one": "One"}
                         .get(rep, "Repeat"), on=rep != "off", tint="teal"),

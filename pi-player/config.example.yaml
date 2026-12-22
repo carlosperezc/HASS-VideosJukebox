@@ -70,6 +70,8 @@ deck:                               # Stream Deck + on this Pi's USB (mvdeck); t
   brightness: 70
   dim_brightness: 10
   dim_after_s: 300                  # untouched and nothing playing
+  icons: forge                      # key pictures: a folder of mvdeck/icons (or a path); "" = drawn icons.
+                                    # Home Assistant keys find theirs by label (or icon:), see mvdeck/iconset.py
   pc:                               # the PC page (push dial 2): Home Assistant keys + the PC's media/volume
     media: hackintosh               # PC Monitor's node name (X:\PC_Monitor controls)
     keys:                           # 8 keys, top row first; greyed out while their entity is unavailable

@@ -59,6 +59,10 @@ DOMAIN_LOOK = {
 }
 
 
+# Domains whose keys are on or off: an icon set's _on / _off pictures.
+TOGGLES = ("light", "switch", "input_boolean", "fan", "cover", "media_player", "climate")
+
+
 class HaPage:
     """A page of up to 8 keys driving Home Assistant entities."""
 
@@ -174,12 +178,29 @@ class HaPage:
             if k.get("image"):
                 out.append(key_label(self.fonts, k.get("label", ""), sub, on=on, dim=not ok, icon=k.get("image")))
                 continue
+            pic = self._set_picture(k, ent, state, ok)
+            if pic is not None:
+                out.append(pic)
+                continue
             glyph, tint_on, tint_off = DOMAIN_LOOK.get((ent or "").split(".")[0], ("dot", "blue", "blue"))
             tint = k.get("color") or (tint_on if on or tint_on == tint_off else tint_off)
             out.append(ui.key_ha(self.fonts, k.get("label", ""), sub, k.get("icon") or glyph, tint, dim=not ok))
         while len(out) < 8:
             out.append(ui.key_blank())
         return out
+
+    @staticmethod
+    def _set_picture(k: dict, ent: str | None, state: str | None, ok: bool) -> Image.Image | None:
+        """The icon set's picture for this key: its `icon:`, else its label ("Écrans" -> switch_ecrans_on/_off).
+        Switches (lights, switches...) take their on or off picture. None: drawn as before."""
+        if not ui.ICONS:
+            return None
+        names = [k["icon"]] if k.get("icon") else [k.get("label", "")]
+        toggle = (ent or "").split(".")[0] in TOGGLES
+        for n in names:
+            if n and ui.ICONS.has(n):
+                return ui.set_key(n, (state == "on") if toggle else None, dim=not ok)
+        return None
 
 
 class PcPage(HaPage):

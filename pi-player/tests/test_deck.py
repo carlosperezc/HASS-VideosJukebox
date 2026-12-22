@@ -600,3 +600,38 @@ def test_strip_drawn_in_a_thread_keeps_up(env):
     st = run(go())
     assert 1 <= len(strips) <= 4
     assert st["over1"]["value"] == "40%"
+
+
+# ---------------------------------------------------------------- icon sets
+def test_icon_set_finds_pictures_by_name_kind_and_state():
+    from mvdeck.iconset import IconSet, slug
+    s = IconSet.load("forge")
+    assert s and slug("Écrans") == "ecrans" and slug("VS Code") == "vs_code"
+    assert s.key("play").size == (120, 120)                              # media_play
+    assert s.key("app_claude") is not None and s.key("Claude") is not None
+    on, off = s.key("ecrans", True), s.key("ecrans", False)              # switch_ecrans_on / _off
+    assert on.tobytes() != off.tobytes()
+    lit, dark = s.key("shuffle", True), s.key("shuffle", False)          # one picture: darker while off
+    assert sum(dark.convert("L").getdata()) < sum(lit.convert("L").getdata())
+    assert s.key("no such icon") is None
+    assert IconSet.load("") is None and IconSet.load("not-a-set") is None
+
+
+def test_icon_set_on_the_deck_keys():
+    from mvdeck.iconset import IconSet
+    from mvdeck.pcpage import HaPage
+    fonts = Fonts()
+    ui.use_icons(IconSet.load("forge"))
+    try:
+        assert ui.key_icon(fonts, "prev", tint="purple", off_tint=None).tobytes() == ui.ICONS.key("previous").tobytes()
+        cover = ui.key_cover(fonts, None, True)
+        assert cover.tobytes() == ui.ICONS.key("cover_frame").tobytes()       # the empty frame
+        page = HaPage({"keys": [{"label": "Écrans", "entity": "switch.x"}, {"label": "Salon", "entity": "light.s"},
+                                {"label": "Bureau", "entity": "light.b"}]}, None, None, fonts)
+        page.states = {"switch.x": {"state": "on"}, "light.s": {"state": "on"}, "light.b": {"state": "off"}}
+        imgs = page.key_images()
+        assert imgs[0].tobytes() == ui.ICONS.key("ecrans", True).tobytes()
+        assert imgs[2].tobytes() == ui.ICONS.key("bureau", False).tobytes()
+        assert imgs[1].tobytes() != ui.ICONS.key("bureau", True).tobytes()   # no picture: drawn
+    finally:
+        ui.use_icons(None)

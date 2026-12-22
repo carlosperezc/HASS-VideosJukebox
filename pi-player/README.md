@@ -198,4 +198,22 @@ The PC page, set in `deck.pc`, replaces what the Stream Deck did on the PC with 
   4 = next. **Dial 1:** the PC's volume (push: mute).
 - `image: /etc/mvpi/icons/x.png` on a key shows a picture instead of the label.
 
+### Icon sets
+
+`deck.icons: forge` (the default) draws the keys with the pictures in `mvdeck/icons/forge/`; another
+folder there, or a path, is another set; `""` keeps the drawn icons. A set's files are named by what
+they are for:
+
+| File | Key |
+|---|---|
+| `media_play`, `media_pause`, `media_next`, `media_previous`, `media_stop`, `media_shuffle`, `media_repeat` | music page |
+| `cover_frame` | the album cover is drawn inside it (its place: `cover:` in the set's `set.yaml`) |
+| `app_<name>`, `pc_<name>` | PC launchers and actions (`app_claude`, `pc_screenshot`) |
+| `light_<name>_on` / `_off`, `switch_<name>_on` / `_off` | switches: one picture per state |
+
+A Home Assistant key finds its picture by its label (`Écrans` → `switch_ecrans_on`/`_off`, `VS Code`
+→ `app_vs_code`) or by `icon:`; the kind in front is optional. A switch with a single picture is
+darker while off; an unavailable key is greyed. Keys without a picture in the set are drawn as before.
+A new set: copy the folder, keep the names. Preview: `python pi-player/tools/deck_preview.py out.png forge`.
+
 Preview without the hardware: `python pi-player/tools/deck_preview.py` → `docs/images/deck-preview.png`.

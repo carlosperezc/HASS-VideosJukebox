@@ -16,6 +16,54 @@ KEY = 120
 STRIP = (800, 100)
 ZONE = 200            # the strip is 4 zones of 200 px, one above each dial
 
+# The icon set (iconset.IconSet, deck.icons): its pictures replace the drawn keys it has. None: all drawn.
+ICONS = None
+SET_NAMES = {"prev": "previous", "repeat1": "repeat", "heart": "favorite", "heart_on": "favorite"}
+
+
+def use_icons(icons) -> None:
+    """Use this icon set (or None) from now on."""
+    global ICONS
+    ICONS = icons or None
+    for fn in (key_icon, key_ha, key_cover):
+        fn.cache_clear()
+
+
+SET_ON = (255, 176, 64)      # "selected" on the icon set's frame: the forge glow's orange
+
+
+def frame_tile(dim: bool = False) -> Image.Image | None:
+    """The icon set's empty frame (cover_frame), a copy to draw text or an icon in; None without one."""
+    f = ICONS.key("cover_frame", None, dim) if ICONS else None
+    return f.copy() if f is not None else None
+
+
+def _framed_text(fonts: Fonts, img: Image.Image, title: str, sub: str, color, sub_color) -> Image.Image:
+    """Up to two lines of title and a sub line inside the frame's window, with a shadow to read on it."""
+    d = ImageDraw.Draw(img)
+    p = Painter(img, fonts)
+    win = KEY - 44                                   # the window is ~86 px: keep clear of its edges
+    words, lines = str(title).split(), []
+    for w in words:
+        if lines and d.textlength(lines[-1] + " " + w, font=fonts.get(17, True)) <= win:
+            lines[-1] += " " + w
+        else:
+            lines.append(w)
+    lines = lines[:2] if len(lines) <= 2 else [lines[0], " ".join(lines[1:])]
+    y0 = 58 - (9 if sub else 0) - (10 if len(lines) == 2 else 0)
+    for i, ln in enumerate(lines):
+        for off, c in ((2, (0, 0, 0)), (0, color)):
+            p.text((KEY / 2 + off, y0 + i * 20 + off), ln, 17, c, bold=True, anchor="mm", width=win)
+    if sub:
+        for off, c in ((1, (0, 0, 0)), (0, sub_color)):
+            p.text((KEY / 2 + off, 88 + off), sub, 13, c, bold=True, anchor="mm", width=win)
+    return img
+
+
+def set_key(name: str, on: bool | None = None, dim: bool = False) -> Image.Image | None:
+    """The icon set's picture for `name` (a drawn icon's name, an HA key's icon or label), or None."""
+    return ICONS.key(SET_NAMES.get(name, name), on, dim) if ICONS else None
+
 
 # ---------------------------------------------------------------- icons
 def _tri(d, cx, cy, s, color, left=False):
@@ -181,8 +229,28 @@ def _shadowed(img: Image.Image, draw_fn) -> None:
 
 
 def key_icon(fonts: Fonts, name: str, label: str = "", on: bool = False, active_color=ACCENT,
-             tint: str | None = None, off_tint: str = "slate") -> Image.Image:
-    """An icon key. With `tint`, the tile takes that colour (when `on`, or always if off_tint is None)."""
+             tint: str | None = None, off_tint: str = "slate", framed: bool = False) -> Image.Image:
+    """An icon key. With `tint`, the tile takes that colour (when `on`, or always if off_tint is None).
+    From the icon set when it has the picture (a switch, unless off_tint is None: its on/off picture);
+    framed: else drawn inside the set's frame."""
+    pic = set_key(name, None if (tint and off_tint is None) else on)
+    if pic is not None:
+        if name == "repeat1":                  # repeat one: a "1" badge on the repeat picture
+            pic = pic.copy()
+            d = ImageDraw.Draw(pic)
+            d.ellipse((KEY - 40, 6, KEY - 8, 38), fill=(255, 150, 40), outline=(20, 12, 8), width=2)
+            d.text((KEY - 24, 22), "1", fill=(20, 12, 8), font=fonts.get(20, True), anchor="mm")
+        return pic
+    if framed:
+        img = frame_tile()
+        if img is not None:                    # no picture for it: drawn inside the set's frame
+            def paint_framed(d, fill, off):
+                icon(d, name, KEY / 2 + off, (52 if label else KEY / 2) + off, 44,
+                     fill if fill is not None else (SET_ON if on else TEXT))
+            _shadowed(img, paint_framed)
+            if label:
+                _framed_text(fonts, img, "", label, TEXT, (225, 228, 235))
+            return img
     if tint:
         img = tile(tint if (on or off_tint is None) else off_tint)
         color = TEXT if (on or off_tint is None) else (200, 208, 218)
@@ -220,7 +288,14 @@ def key_ha(fonts: Fonts, label: str, sub: str, glyph: str | None, tint: str, dim
 
 
 def key_text(fonts: Fonts, title: str, sub: str = "", on: bool = False, dim: bool = False,
-             tint: str | None = None) -> Image.Image:
+             tint: str | None = None, framed: bool = False) -> Image.Image:
+    """A text key. framed: inside the icon set's frame (cover_frame) when it has one; `on` turns it orange."""
+    if framed:
+        img = frame_tile(dim)
+        if img is not None:
+            if dim:
+                return _framed_text(fonts, img, title, sub, (130, 134, 140), (110, 114, 120))
+            return _framed_text(fonts, img, title, sub, SET_ON if on else TEXT, SET_ON if on else (225, 228, 235))
     img = tile("grey" if dim else tint if tint and (on or tint != "slate") else "blue" if on else "slate")
     d = ImageDraw.Draw(img)
     p = Painter(img, fonts)
@@ -241,9 +316,11 @@ def key_text(fonts: Fonts, title: str, sub: str = "", on: bool = False, dim: boo
 
 
 def key_cover(fonts: Fonts, cover: bytes | None, playing: bool, liked: bool | None = None) -> Image.Image:
-    """The cover; press it to like. liked: a heart badge in the corner (filled when liked); None: no badge."""
-    img = Image.new("RGB", (KEY, KEY), BG)
-    if cover:
+    """The cover; press it to like. liked: a heart badge in the corner (filled when liked); None: no badge.
+    In the icon set's cover_frame when it has one."""
+    framed = ICONS.cover(cover) if ICONS else None
+    img = framed if framed is not None else Image.new("RGB", (KEY, KEY), BG)
+    if cover and framed is None:
         try:
             art = Image.open(io.BytesIO(cover)).convert("RGB")
             art.thumbnail((KEY, KEY))
@@ -251,7 +328,7 @@ def key_cover(fonts: Fonts, cover: bytes | None, playing: bool, liked: bool | No
         except OSError:
             cover = None
     d = ImageDraw.Draw(img)
-    if not cover:
+    if not cover and framed is None:
         img = tile("indigo")
         d = ImageDraw.Draw(img)
         d.ellipse((28, 28, 92, 92), fill=(30, 30, 40))

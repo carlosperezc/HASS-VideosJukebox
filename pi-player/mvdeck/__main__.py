@@ -16,7 +16,9 @@ import yaml
 
 from mvpi.panel import Fonts
 
+from . import ui
 from .controller import Config, Controller
+from .iconset import IconSet
 from .ma import MusicAssistant
 
 log = logging.getLogger("mvdeck")
@@ -42,6 +44,7 @@ def load_config(path: str) -> Config:
 async def amain(path: str):
     from .surface import StreamDeckSurface
     cfg = load_config(path)
+    ui.use_icons(IconSet.load(cfg.icons))
     token = os.environ.get("MA_TOKEN", "").strip()
     if not token:
         log.error("MA_TOKEN is empty: put a Music Assistant token in /etc/mvpi/mvpi.env")
