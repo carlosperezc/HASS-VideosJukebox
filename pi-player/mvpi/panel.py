@@ -35,6 +35,9 @@ FONT_DIRS = ["/usr/local/share/fonts/barlow", os.path.join(os.path.dirname(__fil
              os.path.expanduser("~/AppData/Local/Microsoft/Windows/Fonts")]
 REGULAR = ["Barlow-Regular.ttf", "Roboto-Regular.ttf", "DejaVuSans.ttf", "segoeui.ttf", "arial.ttf"]
 BOLD = ["Barlow-Bold.ttf", "Roboto-Bold.ttf", "DejaVuSans-Bold.ttf", "segoeuib.ttf", "arialbd.ttf"]
+# Barlow Condensed, for lists that need more text per line (the agenda). Same folder; missing: the normal font
+NARROW = ["BarlowCondensed-Medium.ttf"]
+NARROW_BOLD = ["BarlowCondensed-Bold.ttf"]
 
 
 def _find(names: list[str], override: str = "") -> str:
@@ -52,6 +55,14 @@ class Fonts:
     def __init__(self, regular: str = "", bold: str = ""):
         self.regular = _find(REGULAR, regular)
         self.bold = _find(BOLD, bold)
+        self._narrow: Fonts | None = None
+
+    @property
+    def narrow(self) -> Fonts:
+        """The same, in Barlow Condensed."""
+        if self._narrow is None:
+            self._narrow = Fonts(_find(NARROW) or self.regular, _find(NARROW_BOLD) or self.bold)
+        return self._narrow
 
     @lru_cache(maxsize=64)
     def get(self, size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:

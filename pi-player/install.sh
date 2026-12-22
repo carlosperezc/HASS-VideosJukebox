@@ -49,7 +49,7 @@ fi
 
 cp "$HERE/squeezelite.service" /etc/systemd/system/   # replaces the init script (name with a space)
 # Barlow, the LCD screens' font (SIL OFL, see fonts/OFL-Barlow.txt)
-install -D -m 644 -t /usr/local/share/fonts/barlow "$HERE"/fonts/Barlow-*.ttf "$HERE/fonts/OFL-Barlow.txt"
+install -D -m 644 -t /usr/local/share/fonts/barlow "$HERE"/fonts/Barlow*.ttf "$HERE/fonts/OFL-Barlow.txt"
 # The bar screen's own EDID (480x1920), pinned: an HDMI audio extractor in between can otherwise
 # hand the Pi its own TV modes, and the screen shows nothing or a tiled picture.
 install -D -m 644 "$HERE/edid/barscreen.bin" /usr/lib/firmware/edid/barscreen.bin

@@ -37,7 +37,8 @@ Built for a **Raspberry Pi 2** and a **1920x462 bar screen**:
   is on; **Home lab** (display3's systems tiles and backups lines), **NAS** (pools, shares, disk
   temperatures) and **Backups** (jobs, backup disks), all from lcd_notifier's retained `lcd/summary`,
   while it comes. On the main page the weather card gives way to the **agenda** (date, time, title of the
-  coming events, `agenda` in `lcd/summary`) for the second half of its turn. While the 3D printer prints, its progress replaces weather and network.
+  coming events, `agenda` in `lcd/summary`; in Barlow Condensed when `BarlowCondensed-Medium.ttf` and
+  `BarlowCondensed-Bold.ttf` are in `fonts/` at install, .ttf files not being in git) for the second half of its turn. While the 3D printer prints, its progress replaces weather and network.
   The main page (clock, weather, network, PC), the music and video layouts, PC details, Home lab, NAS and Backups pages can each have
   a background photo (`backgrounds:` in
   the config: one path per page, plus `dim`, `blur` and `glass`). It is scaled to cover the page,

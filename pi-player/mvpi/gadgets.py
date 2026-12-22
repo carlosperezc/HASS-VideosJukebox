@@ -758,6 +758,7 @@ def _day_name(start: datetime, now: datetime) -> str:
 def agenda_card(p: Painter, events: list, now: datetime, x, y, w, h) -> None:
     """The coming events in a card like the weather's: date (once per day), time, title on up to 2 lines."""
     from .panel import alert_icon, wrap
+    p = Painter(p.img, p.f.narrow)                      # Barlow Condensed: more text per line
     p.d.rounded_rectangle((x, y, x + w, y + h), 18, fill=AGENDA_CARD, outline=AGENDA, width=2)
     alert_icon(p, "calendar", "info", x + 34, y + 30, 32, bg=AGENDA_CARD, color="#%02x%02x%02x" % AGENDA)
     p.text((x + 60, y + 18), "AGENDA", 22, AGENDA, bold=True)

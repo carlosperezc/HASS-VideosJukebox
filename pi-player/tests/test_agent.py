@@ -450,6 +450,9 @@ def test_agenda_card_takes_turns_with_the_weather(tmp_path):
     finally:
         am.time.monotonic = real
     img = render("idle", PanelData(now=now, wx=agent.wx, homelab=lab, card="agenda"), Fonts(), (1920, 462))
+    f = Fonts()
+    if "Condensed" in f.narrow.regular:                 # the .ttf files are not in git: else the normal font
+        assert f.narrow.get(22).getlength("Check cat food dispenser") < f.get(22).getlength("Check cat food dispenser")
     assert "scene" not in img.info and img.getpixel((660, 14)) == g.AGENDA      # no weather animation under it
     img = render("idle", PanelData(now=now, wx=agent.wx, homelab={"agenda": lab["agenda"][:1]}, card="agenda"),
                  Fonts(), (1920, 462))
