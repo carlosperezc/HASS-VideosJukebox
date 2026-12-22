@@ -405,6 +405,25 @@ def test_notifications_fill_the_stats_column_while_music_plays(tmp_path):
     assert img.getpixel((40, 462 - 20)) != img.getpixel((40, 300))   # the card sits in the bottom strip
 
 
+def test_reminders_have_their_own_icon_and_colour(tmp_path):
+    """lcd_notifier's reminders (bins, agenda): drawn in the colour they carry, kept out of the recent list."""
+    from mvpi.lcdbus import parse_alert
+    from mvpi.panel import ACCENT, Fonts, PanelData, render
+    a = parse_alert('{"title":"Brown bin","text":"Next Thursday","level":"info","icon":"bin","color":"#b5773f"}')
+    assert a.color == "#b5773f"
+    assert parse_alert('{"title":"x","color":"brown"}').color == ""          # not #rrggbb: the level's colour
+    agent = Agent(Config(shm_dir=str(tmp_path)), mpv=FakeMpv())
+    agent.notify(a.title, a.text, 8000, a.level, a.icon, a.color)
+    assert agent.toast[4] == "#b5773f" and not agent.notes
+    img = render("idle", PanelData(toast=agent.toast), Fonts(), (1920, 462))
+    assert img.getpixel((25, 40)) == (0xb5, 0x77, 0x3f)
+    for icon in ("bin", "calendar"):
+        for mode, size in (("music", (1920, 462)), ("video", (1100, 462))):
+            render(mode, PanelData(music={"title": "x"}, video={"artist": "x"}, toast=("t", "x", "info", icon, "#3d8bff")),
+                   Fonts(), size)
+    assert render("idle", PanelData(toast=("t", "x", "info", "bin")), Fonts(), (1920, 462)).getpixel((25, 40)) == ACCENT
+
+
 def test_panel_screenshot(tmp_path):
     from PIL import Image
     agent = Agent(Config(shm_dir=str(tmp_path), width=1920, height=462), mpv=FakeMpv())

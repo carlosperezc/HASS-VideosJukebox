@@ -29,7 +29,7 @@ from mvpi import ha as hamod
 from mvpi.lcdbus import LcdBus
 from mvpi.mpv import Mpv, MpvError
 from mvpi import panel as panelmod
-from mvpi.panel import WEATHER_ICONS, Fonts, PanelData, bgra, render
+from mvpi.panel import REMINDER_ICONS, WEATHER_ICONS, Fonts, PanelData, bgra, render
 
 log = logging.getLogger("mvpi")
 
@@ -210,7 +210,7 @@ class Agent:
         self.clients: set[web.WebSocketResponse] = set()
         self.current: dict | None = None     # {"id", "meta", "entry"} of the stream on screen
         self.paused = False
-        self.toast: tuple[str, str, str, str] | None = None   # title, text, level, icon
+        self.toast: tuple[str, ...] | None = None   # title, text, level, icon[, colour]
         self.notes: collections.deque = collections.deque(maxlen=12)   # recent notifications, newest last
         self.toast_until = 0.0
         self.pc: dict | None = None
@@ -313,14 +313,17 @@ class Agent:
         pos = await self.mpv.get("time-pos", 0.0)
         return float(pos or 0.0)
 
-    def notify(self, title: str, message: str, ms: int, level: str = "info", icon: str = "") -> None:
-        self.toast = (title, message, level, icon)
+    def notify(self, title: str, message: str, ms: int, level: str = "info", icon: str = "",
+               color: str = "") -> None:
+        self.toast = (title, message, level, icon) + ((color,) if color else ())
+        self.toast_until = time.monotonic() + max(1.0, ms / 1000)
+        if icon in REMINDER_ICONS:                   # they come back by themselves: not in the recent list
+            return
         note = {"title": title, "text": message, "level": level, "icon": icon, "at": time.time()}
         if icon in WEATHER_ICONS:                    # the weather comes every few minutes: keep only the latest
             for n in [n for n in self.notes if n["icon"] in WEATHER_ICONS]:
                 self.notes.remove(n)
         self.notes.append(note)
-        self.toast_until = time.monotonic() + max(1.0, ms / 1000)
 
     # ------------------------------------------------------------------ mpv events
 
@@ -1277,7 +1280,7 @@ class Agent:
             self.bus = LcdBus(c.mqtt_host, c.mqtt_port, *self.mqtt_login, c.mqtt_id, c.mqtt_name, c.mqtt_announce,
                               c.mqtt_topic, (c.width, c.height),
                               lambda a: loop.call_soon_threadsafe(self.notify, a.title, a.text, int(a.seconds * 1000),
-                                                                  a.level, a.icon),
+                                                                  a.level, a.icon, a.color),
                               c.mqtt_summary, lambda b: loop.call_soon_threadsafe(self.set_homelab, b), c.mqtt_group)
             if c.ha_media:
                 from mvpi.hamedia import MediaPlayer

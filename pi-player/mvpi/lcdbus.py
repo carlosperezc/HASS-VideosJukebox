@@ -19,6 +19,7 @@ from typing import Callable
 log = logging.getLogger("lcdbus")
 
 LEVELS = ("info", "ok", "warn", "alarm")
+COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 VAR_RE = re.compile(r"\{[A-Za-z0-9_]+\}")   # display variables: this screen holds none
 
 
@@ -29,6 +30,7 @@ class Alert:
     level: str          # info / ok / warn / alarm
     seconds: float
     icon: str = ""      # weather (sun rain ...) or status (ok warn alarm door door_open shield ...)
+    color: str = ""     # "#rrggbb": accent instead of the level's (lcd_notifier reminders: the bin's colour)
 
 
 def parse_alert(payload: bytes | str) -> Alert | None:
@@ -52,8 +54,9 @@ def parse_alert(payload: bytes | str) -> Alert | None:
         secs = float(b.get("duration") or 15)
     except (TypeError, ValueError):
         secs = 15.0
+    color = str(b.get("color") or "").strip()
     return Alert(title, "  ·  ".join(lines), level if level in LEVELS else "info", max(3.0, min(secs, 120.0)),
-                 str(b.get("icon") or "").strip().lower())
+                 str(b.get("icon") or "").strip().lower(), color if COLOR_RE.fullmatch(color) else "")
 
 
 def announcement(ident: str, name: str, topic: str, width: int, height: int) -> dict:

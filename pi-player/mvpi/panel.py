@@ -65,7 +65,7 @@ class PanelData:
     pc: dict | None = None          # see ha.HomeAssistant.pc()
     video: dict | None = None       # the jukebox's meta for the playing item, + position
     music: dict | None = None       # Music Assistant on this Pi: title, artist, album, position, duration, cover
-    toast: tuple | None = None     # (title, text[, level[, icon]]): the notification on screen now
+    toast: tuple | None = None     # (title, text[, level[, icon[, colour]]]): the notification on screen now
     notes: list = field(default_factory=list)   # recent notifications, newest first: {title, text, level, icon, at}
     weather: str = ""
     wx: dict | None = None          # weather details for the gadget layout (ha.weather_info)
@@ -256,6 +256,17 @@ TOAST_LEVELS = {"info": (ACCENT, (22, 44, 60)), "ok": (GREEN, (24, 48, 30)),
                 "warn": (AMBER, (60, 44, 18)), "alarm": (RED, (66, 24, 34))}
 
 
+def toast_colours(level: str, color: str = "") -> tuple:
+    """(accent, card) of a banner: its own "#rrggbb" when it has one, else the level's."""
+    if color:
+        try:
+            c = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+            return c, tuple(round(b * 0.8 + v * 0.2) for b, v in zip(BG, c))
+        except ValueError:
+            pass
+    return TOAST_LEVELS.get(level, TOAST_LEVELS["info"])
+
+
 def wrap(p: Painter, s: str, size: int, width: int, max_lines: int) -> list[str]:
     """Words of s on at most max_lines lines of width px (the last one cut with "…")."""
     font = p.f.get(size, False)
@@ -283,17 +294,22 @@ WEATHER_ICONS = {"sun": ("sunny", False), "clear": ("clear-night", True), "moon"
                  "wind": ("windy", False)}
 
 
+REMINDER_ICONS = ("bin", "calendar")   # lcd_notifier's reminders (its README §6.0.5)
+
+
 def toast_note(data: PanelData) -> dict | None:
     """The notification on screen now as a note dict."""
     if not data.toast:
         return None
     t = tuple(data.toast) + ("info", "")
-    return {"title": t[0], "text": t[1], "level": t[2] or "info", "icon": t[3] or "", "at": data.now.timestamp()}
+    return {"title": t[0], "text": t[1], "level": t[2] or "info", "icon": t[3] or "",
+            "color": data.toast[4] if len(data.toast) > 4 else "", "at": data.now.timestamp()}
 
 
-def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=None) -> None:
+def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=None,
+               color: str = "") -> None:
     """The alert's icon centred on (cx, cy): a weather picture (animated by the agent, see img.info["anim"])
-    or a status symbol in the level colour."""
+    or a status symbol in the level colour (or the alert's own `color`)."""
     from . import gadgets as g
     if icon in WEATHER_ICONS:
         cond, night = WEATHER_ICONS[icon]
@@ -303,7 +319,7 @@ def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=
         if bg is not None:                           # the agent redraws this square a few times a second
             p.img.info["anim"] = (cond, night, x, y, size, bg)
         return
-    c = TOAST_LEVELS.get(lvl, TOAST_LEVELS["info"])[0]
+    c = toast_colours(lvl, color)[0]
     d, r = p.d, size // 2
     lw = max(3, size // 14)
     if icon in ("door", "door_open"):
@@ -314,6 +330,27 @@ def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=
             d.polygon([(x0, y0), (x0 + fw * 0.62, y0 + fh * 0.1), (x0 + fw * 0.62, y0 + fh * 0.96), (x0, y0 + fh)], fill=c)
         else:
             d.ellipse((x0 + fw * 0.68, cy - lw, x0 + fw * 0.68 + 2 * lw, cy + lw), fill=c)
+        return
+    if icon == "bin":                                # wheeled bin: lid, handle, body with ribs, wheel
+        hole = bg or BG
+        d.rounded_rectangle((cx - r * 0.22, cy - r * 0.98, cx + r * 0.22, cy - r * 0.6), lw, outline=c, width=lw)
+        d.rounded_rectangle((cx - r * 0.8, cy - r * 0.78, cx + r * 0.8, cy - r * 0.5), lw, fill=c)
+        d.polygon([(cx - r * 0.68, cy - r * 0.38), (cx + r * 0.68, cy - r * 0.38), (cx + r * 0.52, cy + r * 0.9),
+                   (cx - r * 0.52, cy + r * 0.9)], fill=c)
+        for k in (-0.28, 0, 0.28):
+            d.line((cx + r * k * 1.1, cy - r * 0.15, cx + r * k, cy + r * 0.55), fill=hole, width=lw)
+        d.ellipse((cx + r * 0.2, cy + r * 0.5, cx + r * 0.7, cy + r), fill=c, outline=hole, width=lw)
+        return
+    if icon == "calendar":                           # sheet with a header, two rings and day squares
+        hole = bg or BG
+        d.rounded_rectangle((cx - r * 0.85, cy - r * 0.7, cx + r * 0.85, cy + r * 0.9), lw * 2, outline=c, width=lw)
+        d.rectangle((cx - r * 0.8, cy - r * 0.6, cx + r * 0.8, cy - r * 0.2), fill=c)
+        for k in (-0.42, 0.42):
+            d.line((cx + r * k, cy - r * 0.98, cx + r * k, cy - r * 0.45), fill=hole, width=lw * 3)
+            d.line((cx + r * k, cy - r * 0.98, cx + r * k, cy - r * 0.5), fill=c, width=lw)
+        for i in range(6):
+            x0, y0 = cx + r * (-0.6 + 0.45 * (i % 3)), cy + r * (0.02 + 0.4 * (i // 3))
+            d.rectangle((x0, y0, x0 + r * 0.28, y0 + r * 0.25), fill=c)
         return
     if icon in ("shield", "shield_off"):
         pts = [(cx, cy - r * 0.9), (cx + r * 0.75, cy - r * 0.6), (cx + r * 0.65, cy + r * 0.3), (cx, cy + r * 0.9),
@@ -336,10 +373,11 @@ def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=
 
 def note_card(p: Painter, note: dict, x, y, w, h) -> None:
     """One notification, large: icon, title, wrapped text, time."""
-    accent, card = TOAST_LEVELS.get(note.get("level"), TOAST_LEVELS["info"])
+    accent, card = toast_colours(note.get("level"), note.get("color") or "")
     p.d.rounded_rectangle((x, y, x + w, y + h), 18, fill=card, outline=accent, width=2)
     isz = max(40, min(h - 36, 130))
-    alert_icon(p, note.get("icon") or "", note.get("level") or "info", x + 18 + isz // 2, y + h // 2, isz, bg=card)
+    alert_icon(p, note.get("icon") or "", note.get("level") or "info", x + 18 + isz // 2, y + h // 2, isz, bg=card,
+               color=note.get("color") or "")
     tx = x + 18 + isz + 22
     tw = x + w - 22 - tx
     p.text((tx, y + 22), note.get("title") or "", 30, accent, bold=True, width=tw)
@@ -366,7 +404,7 @@ def toast(p: Painter, data: PanelData, w):
     if not note:
         return
     title, msg, level, icon = note["title"], note["text"], note["level"], note["icon"]
-    accent, card = TOAST_LEVELS.get(level, TOAST_LEVELS["info"])
+    accent, card = toast_colours(level, note["color"])
     ix = 52 + (64 if icon else 0)                  # title after the icon
     tw = min(w // 3, 380)                          # widest title
     tx = ix + min(tw, int(p.d.textlength(title, font=p.f.get(28, True)))) + 36
@@ -375,7 +413,7 @@ def toast(p: Painter, data: PanelData, w):
     p.d.rounded_rectangle((20, 16, w - 20, 16 + h), 16, fill=card, outline=accent, width=2)
     p.d.rounded_rectangle((20, 16, 32, 16 + h), 6, fill=accent)
     if icon:
-        alert_icon(p, icon, level, 52 + 26, 16 + h // 2, 56, bg=card)
+        alert_icon(p, icon, level, 52 + 26, 16 + h // 2, 56, bg=card, color=note["color"])
     p.text((ix, 16 + h // 2), title, 28, accent, bold=True, anchor="lm", width=tw)
     y0 = 16 + h // 2 - 18 * (len(lines) - 1)
     for i, ln in enumerate(lines):
