@@ -11,7 +11,8 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw
 
-from .panel import ACCENT, AMBER, DIM, GREEN, GREY, RED, TEXT, TRACK, Painter, fmt_rate, level
+from .panel import (ACCENT, AMBER, DIM, GREEN, GREY, RED, TEXT, TRACK, Painter, fmt_rate, grid, grid_gap,
+                    grid_in, level)
 
 SS = 3   # supersampling
 
@@ -426,45 +427,47 @@ def cpu_graph(p: Painter, hist: list, x, y, w, h) -> None:
 def pc_page(p: Painter, data, name: str, w: int, h: int) -> None:
     pc = data.pc or {}
     # --- CPU and its cores
-    x, y = 30, 20
+    (x, cw), y = grid_in(0), 20                    # one grid column each (panel.grid)
     cpu = pc.get("cpu")
     p.text((x, y), "CPU Usage", 34, TEXT, bold=True)
-    p.text((x + 520, y - 2), _n(cpu) + "%", 40, level(cpu), bold=True, anchor="ra")
+    p.text((x + cw, y - 2), _n(cpu) + "%", 40, level(cpu), bold=True, anchor="ra")
     sub = " · ".join(v for v in (name, ("Clock: %s MHz" % _n(pc.get("freq"))) if pc.get("freq") else "",
                                  _uptime(pc.get("boot"))) if v)
-    p.text((x, y + 46), sub, 20, RAINBOW[0], width=520)
+    p.text((x, y + 46), sub, 20, RAINBOW[0], width=cw)
     cores = pc.get("cores") or []
     per_col = (len(cores) + 1) // 2 or 1
     top = y + 84
     rh = min(44, (h - top - 10) / per_col)
     for i, c in enumerate(cores):
-        cx = x + (i // per_col) * 270
+        bw = (cw - 24) // 2                       # two columns of cores, shorter bars
+        cx = x + (i // per_col) * (bw + 24)
         cy = top + (i % per_col) * rh
         col = RAINBOW[i % len(RAINBOW)]
         p.text((cx, cy), "Core %d" % (i + 1), 19, col)
-        p.text((cx + 250, cy), "%d%%" % round(c or 0), 19, col, anchor="ra")
-        p.bar(cx, cy + 25, 250, 8, (c or 0) / 100, col, track=TRACK)
+        p.text((cx + bw, cy), "%d%%" % round(c or 0), 19, col, anchor="ra")
+        p.bar(cx, cy + 25, bw, 8, (c or 0) / 100, col, track=TRACK)
     # --- memory and the CPU graph
-    x = 600
+    x, mw = grid_in(1)
     ram_used, ram_total = pc.get("ram_used"), pc.get("ram_total")
     p.text((x, y), "Memory", 30, TEXT, bold=True)
     for k, head in enumerate(("Used", "Free", "Total")):
-        p.text((x + 150 + k * 125, y + 50), head, 20, GREY, bold=True, anchor="ma")
+        p.text((x + mw - 280 + k * 120, y + 50), head, 20, GREY, bold=True, anchor="ma")
     free = (ram_total - ram_used) if ram_used is not None and ram_total else None
     p.text((x, y + 82), "RAM", 22, RAINBOW[5], bold=True)
     for k, v in enumerate((ram_used, free, ram_total)):
-        p.text((x + 150 + k * 125, y + 82), _gb(v), 22, RAINBOW[5], anchor="ma")
-    p.bar(x, y + 116, 440, 10, (pc.get("ram") or 0) / 100, level(pc.get("ram")), track=TRACK)
+        p.text((x + mw - 280 + k * 120, y + 82), _gb(v), 22, RAINBOW[5], anchor="ma")
+    p.bar(x, y + 116, mw, 10, (pc.get("ram") or 0) / 100, level(pc.get("ram")), track=TRACK)
     p.text((x, y + 136), "Swap", 22, RAINBOW[1], bold=True)
-    p.text((x + 440, y + 136), "%s%%" % _n(pc.get("swap")), 22, RAINBOW[1], anchor="ra")
-    p.bar(x, y + 168, 440, 10, (pc.get("swap") or 0) / 100, RAINBOW[1], track=TRACK)
+    p.text((x + mw, y + 136), "%s%%" % _n(pc.get("swap")), 22, RAINBOW[1], anchor="ra")
+    p.bar(x, y + 168, mw, 10, (pc.get("swap") or 0) / 100, RAINBOW[1], track=TRACK)
     p.text((x, y + 196), "CPU history" + ("  ·  %s processes" % _n(pc.get("procs")) if pc.get("procs") else ""),
            19, GREY)
-    cpu_graph(p, data.cpu_hist, x, y + 226, 440, h - y - 226 - 20)
+    cpu_graph(p, data.cpu_hist, x, y + 226, mw, h - y - 226 - 20)
     # --- top processes
-    x = 1080
-    p.d.rounded_rectangle((x, 14, x + 380, h - 14), 18, fill=(40, 42, 48))
-    p.text((x + 190, 26), "TOP PROCESSES", 26, TEXT, bold=True, anchor="ma")
+    x0, x1 = grid(2)
+    x = x0 + 8
+    p.d.rounded_rectangle((x, 20, x1 - 8, h - 20), 16, fill=(40, 42, 48))
+    p.text(((x0 + x1) // 2, 30), "TOP PROCESSES", 26, TEXT, bold=True, anchor="ma")
     ty = 72
     for head, rows, fmt in (("By CPU usage", pc.get("top_cpu") or [], lambda r: "%.1f%%" % (r.get("cpu") or 0)),
                             ("By RAM usage", pc.get("top_ram") or [], lambda r: _mem(r.get("mem_mb")))):
@@ -473,11 +476,11 @@ def pc_page(p: Painter, data, name: str, w: int, h: int) -> None:
         for i, r in enumerate(rows[:5]):
             nm = str(r.get("name", "?")).removesuffix(".exe")
             p.text((x + 22, ty), fmt(r), 20, RAINBOW[(i + 1) % len(RAINBOW)])
-            p.text((x + 120, ty), nm, 20, TEXT, width=240)
+            p.text((x + 120, ty), nm, 20, TEXT, width=x1 - 8 - 22 - x - 120)
             ty += 28
         ty += 12
     # --- drives
-    x, dw = 1490, w - 1490 - 28
+    x, dw = grid_in(3)
     disks = pc.get("disks") or []
     used = [dk for dk in disks if isinstance(dk.get("total"), (int, float)) and isinstance(dk.get("free"), (int, float))]
     tot = sum(dk["total"] for dk in used)
@@ -539,37 +542,40 @@ def homelab_page(p: Painter, lab: dict, now: datetime, w: int, h: int) -> None:
     worst = "down" if any(s.get("level") == "down" for s in bad) else "warn" if bad else "ok"
     accent = LAB[worst][0]
     ok = sum(1 for s in systems if s.get("level") == "ok")
-    ring(p, 200, 200, 140, ok / len(systems) if systems else 0, accent)
-    p.text((200, 185), f"{ok}/{len(systems)}", 64, TEXT, bold=True, anchor="mm")
-    p.text((200, 240), "systems OK", 24, GREY, anchor="mm")
+    rc = sum(grid(0)) // 2                         # ring | tiles (2 grid columns) | backups (panel.grid)
+    ring(p, rc, 200, 140, ok / len(systems) if systems else 0, accent)
+    p.text((rc, 185), f"{ok}/{len(systems)}", 64, TEXT, bold=True, anchor="mm")
+    p.text((rc, 240), "systems OK", 24, GREY, anchor="mm")
     probs = lab.get("problems") or []
     if probs:
-        p.text((200, 380), f"{len(probs)} problem" + ("s" if len(probs) > 1 else ""), 28, accent, bold=True,
+        p.text((rc, 380), f"{len(probs)} problem" + ("s" if len(probs) > 1 else ""), 28, accent, bold=True,
                anchor="mm")
-        p.text((200, 418), probs[0], 20, GREY, anchor="mm", width=360)
+        p.text((rc, 418), probs[0], 20, GREY, anchor="mm", width=360)
     else:
-        p.text((200, 395), "All systems OK", 28, accent, bold=True, anchor="mm")
-    p.d.line((400, 30, 400, h - 30), fill=SEP, width=1)
-    p.text((440, 30), "HOME LAB", 20, GREY, bold=True)
-    tw, th = 196, 150
+        p.text((rc, 395), "All systems OK", 28, accent, bold=True, anchor="mm")
+    p.d.line((grid_gap(0), 30, grid_gap(0), h - 30), fill=SEP, width=1)
+    tx, tww = grid_in(1, 2)
+    p.text((tx, 30), "HOME LAB", 20, GREY, bold=True)
+    tw, th = (tww - 4 * 14) // 5, 150
     for i, s in enumerate(systems[:10]):
-        x, y = 440 + (i % 5) * (tw + 14), 70 + (i // 5) * (th + 16)
+        x, y = tx + (i % 5) * (tw + 14), 70 + (i // 5) * (th + 16)
         lv = s.get("level") if s.get("level") in LAB else "unknown"
         c, tint = LAB[lv]
         p.d.rounded_rectangle((x, y, x + tw, y + th), 16, fill=tint)
         p.d.rounded_rectangle((x, y, x + 8, y + th), 4, fill=c)
-        p.text((x + 26, y + 40), s.get("name", ""), 30, TEXT, bold=True, width=tw - 40)
-        p.text((x + 26, y + 100), s.get("text", ""), 26, c, bold=lv != "ok", width=tw - 40)
-    p.d.line((1500, 30, 1500, h - 30), fill=SEP, width=1)
-    p.text((1540, 30), "BACKUPS", 20, GREY, bold=True)
+        p.text((x + 22, y + 40), s.get("name", ""), 28, TEXT, bold=True, width=tw - 32)
+        p.text((x + 22, y + 100), s.get("text", ""), 24, c, bold=lv != "ok", width=tw - 32)
+    p.d.line((grid_gap(2), 30, grid_gap(2), h - 30), fill=SEP, width=1)
+    bx, bw = grid_in(3)
+    p.text((bx, 30), "BACKUPS", 20, GREY, bold=True)
     if lab.get("time"):
-        p.text((w - 30, 30), "at " + datetime.fromtimestamp(lab["time"]).strftime("%H:%M"), 18, DIM, anchor="ra")
+        p.text((bx + bw, 30), "at " + datetime.fromtimestamp(lab["time"]).strftime("%H:%M"), 18, DIM, anchor="ra")
     for i, b in enumerate((lab.get("backups") or [])[:6]):
         y = 74 + i * 60
         c = LAB.get(b.get("level"), LAB["unknown"])[0]
-        p.d.ellipse((1540, y + 9, 1554, y + 23), fill=c)
-        p.text((1572, y), b.get("text", ""), 26, TEXT if b.get("level") != "unknown" else GREY,
-               bold=b.get("level") != "unknown", width=w - 1572 - 30)
+        p.d.ellipse((bx, y + 9, bx + 14, y + 23), fill=c)
+        p.text((bx + 32, y), b.get("text", ""), 26, TEXT if b.get("level") != "unknown" else GREY,
+               bold=b.get("level") != "unknown", width=bw - 32)
 
 
 # ---------------------------------------------------------------- NAS and backups (lcd_notifier's summary)
@@ -638,23 +644,24 @@ def _count(n) -> str:
 def nas_page(p: Painter, lab: dict, w: int, h: int) -> None:
     """Pools | shares (2 columns) | disk temperatures."""
     pools, shares, disks = lab.get("pools") or [], lab.get("shares") or [], lab.get("disks") or []
-    p.text((40, 30), "NAS POOLS", 20, GREY, bold=True)
+    (px, pw), (sx, sw), (dx, dw) = grid_in(0), grid_in(1, 2), grid_in(3)   # panel.grid
+    p.text((px, 30), "NAS POOLS", 20, GREY, bold=True)
     y = 80
     for pl in pools[:6]:                           # 5 or 6 pools: the compact rows
-        y += _pool_row(p, pl, 40, y, 470, big=len(pools) <= 4)
-    p.d.line((550, 30, 550, h - 30), fill=SEP, width=1)
-    p.text((590, 30), "SHARES  used", 20, GREY, bold=True)
-    per = 8
+        y += _pool_row(p, pl, px, y, pw, big=len(pools) <= 4)
+    p.d.line((grid_gap(0), 30, grid_gap(0), h - 30), fill=SEP, width=1)
+    p.text((sx, 30), "SHARES  used", 20, GREY, bold=True)
+    per, cw = 8, (sw - 40) // 2
     for c in range(2):
-        _share_rows(p, shares[c * per:(c + 1) * per], pools, 590 + c * 470, 76, 430, per)
-    p.d.line((1540, 30, 1540, h - 30), fill=SEP, width=1)
-    p.text((1580, 30), "DISKS", 20, GREY, bold=True)
+        _share_rows(p, shares[c * per:(c + 1) * per], pools, sx + c * (cw + 40), 76, cw, per)
+    p.d.line((grid_gap(2), 30, grid_gap(2), h - 30), fill=SEP, width=1)
+    p.text((dx, 30), "DISKS", 20, GREY, bold=True)
     if disks:
         hot = max(d["temp"] for d in disks)
-        p.text((w - 30, 30), f"max {hot}°C", 20, temp_colour(hot), bold=True, anchor="ra")
+        p.text((dx + dw, 30), f"max {hot}°C", 20, temp_colour(hot), bold=True, anchor="ra")
     rows = 8
     for i, d in enumerate(disks[:rows * 2]):
-        x, y = 1580 + (i // rows) * 160, 76 + (i % rows) * 46
+        x, y = dx + (i // rows) * 200, 76 + (i % rows) * 46
         p.text((x, y), d.get("name", ""), 22, GREY)
         p.text((x + 140, y), f"{d.get('temp')}°", 22, temp_colour(d.get("temp")), bold=True, anchor="ra")
 
@@ -665,31 +672,34 @@ def backups_page(p: Painter, lab: dict, w: int, h: int) -> None:
     jobs, disks = lab.get("jobs") or [], lab.get("bkdisks") or []
     head, when, c = _jobs_line(lab)
     ok = sum(1 for j in jobs if not j.get("failed"))
-    ring(p, 200, 200, 140, ok / len(jobs) if jobs else 0, c)
-    p.text((200, 185), f"{ok}/{len(jobs)}", 64, TEXT, bold=True, anchor="mm")
-    p.text((200, 240), "jobs OK", 24, GREY, anchor="mm")
-    p.text((200, 380), when.replace("last run ", "Last run "), 24, TEXT, bold=True, anchor="mm")
+    rc = sum(grid(0)) // 2                         # ring | jobs (2 grid columns) | disks (panel.grid)
+    ring(p, rc, 200, 140, ok / len(jobs) if jobs else 0, c)
+    p.text((rc, 185), f"{ok}/{len(jobs)}", 64, TEXT, bold=True, anchor="mm")
+    p.text((rc, 240), "jobs OK", 24, GREY, anchor="mm")
+    p.text((rc, 380), when.replace("last run ", "Last run "), 24, TEXT, bold=True, anchor="mm")
     tot = sum(j.get("gb") or 0 for j in jobs)
     files = sum(j.get("files") or 0 for j in jobs)
-    p.text((200, 418), f"{_count(files)} files  ·  {tot:.1f} GB copied", 20, GREY, anchor="mm")
-    p.d.line((400, 30, 400, h - 30), fill=SEP, width=1)
-    p.text((440, 30), "BACKUP JOBS  files · copied", 20, GREY, bold=True)
-    per = 7
+    p.text((rc, 418), f"{_count(files)} files  ·  {tot:.1f} GB copied", 20, GREY, anchor="mm")
+    p.d.line((grid_gap(0), 30, grid_gap(0), h - 30), fill=SEP, width=1)
+    jx, jw = grid_in(1, 2)
+    p.text((jx, 30), "BACKUP JOBS  files · copied", 20, GREY, bold=True)
+    per, cw = 7, (jw + 24) // 3                    # 3 columns of jobs
     for i, j in enumerate(jobs[:per * 3]):
-        x, y = 440 + (i // per) * 360, 76 + (i % per) * 52
+        x, y = jx + (i // per) * cw, 76 + (i % per) * 52
         jc = RED if j.get("failed") else GREEN
         p.d.ellipse((x, y + 8, x + 14, y + 22), fill=jc)
-        p.text((x + 26, y), j.get("name", ""), 24, RED if j.get("failed") else TEXT, bold=True, width=150)
-        p.text((x + 250, y + 2), _count(j.get("files")), 20, GREY, anchor="ra")
-        p.text((x + 330, y + 2), f"{j.get('gb') or 0:.1f} G", 20, TEXT, anchor="ra")
-    p.d.line((1500, 30, 1500, h - 30), fill=SEP, width=1)
-    p.text((1540, 30), "BACKUP DISKS  used · free", 20, GREY, bold=True)
+        p.text((x + 26, y), j.get("name", ""), 24, RED if j.get("failed") else TEXT, bold=True, width=cw - 160)
+        p.text((x + cw - 100, y + 2), _count(j.get("files")), 20, GREY, anchor="ra")
+        p.text((x + cw - 24, y + 2), f"{j.get('gb') or 0:.1f} G", 20, TEXT, anchor="ra")
+    p.d.line((grid_gap(2), 30, grid_gap(2), h - 30), fill=SEP, width=1)
+    dx, dw = grid_in(3)
+    p.text((dx, 30), "BACKUP DISKS  used · free", 20, GREY, bold=True)
     for i, d in enumerate(disks[:7]):
         y = 74 + i * 52
         u = d.get("used")
-        p.text((1540, y), d.get("name", ""), 22, TEXT, bold=True, width=150)
-        p.text((w - 30, y), ("--" if u is None else f"{u}%") + f" · {gb_text(d.get('free'))}", 20, GREY, anchor="ra")
-        p.bar(1540, y + 32, w - 1570, 8, (u or 0) / 100, used_colour(u, 85, 95))
+        p.text((dx, y), d.get("name", ""), 22, TEXT, bold=True, width=150)
+        p.text((dx + dw, y), ("--" if u is None else f"{u}%") + f" · {gb_text(d.get('free'))}", 20, GREY, anchor="ra")
+        p.bar(dx, y + 32, dw, 8, (u or 0) / 100, used_colour(u, 85, 95))
 
 
 def _tile_weather_text(p: Painter, wx: dict, w: int, h: int, size: int) -> None:
@@ -731,6 +741,62 @@ def weather_scene(p: Painter, wx: dict, now: datetime, x, y, w, h, kind: str, ou
     p.img.paste(scenes.frames(spec, only=0)[0], (x, y))
     if animate:
         p.img.info["scene"] = spec
+
+
+AGENDA = (180, 140, 255)          # accent of the agenda card
+AGENDA_CARD = (30, 26, 46)
+
+
+def agenda_left(lab: dict | None, now: datetime) -> list[dict]:
+    """The events of lcd_notifier's summary that are not over yet."""
+    t = now.timestamp()
+    out = []
+    for e in (lab or {}).get("agenda") or []:
+        try:
+            if max(float(e["end"]), float(e["start"]) + 1) > t:
+                out.append(e)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _day_name(start: datetime, now: datetime) -> str:
+    n = (start.date() - now.date()).days
+    return "Today" if n <= 0 else "Tomorrow" if n == 1 else f"{start:%a} {start.day} {start:%b}"
+
+
+def agenda_card(p: Painter, events: list, now: datetime, x, y, w, h) -> None:
+    """The coming events in a card like the weather's: date (once per day), time, title on up to 2 lines."""
+    from .panel import alert_icon, wrap
+    p = Painter(p.img, p.f.narrow)                      # Barlow Condensed: more text per line
+    p.d.rounded_rectangle((x, y, x + w, y + h), 18, fill=AGENDA_CARD, outline=AGENDA, width=2)
+    alert_icon(p, "calendar", "info", x + 34, y + 30, 32, bg=AGENDA_CARD, color="#%02x%02x%02x" % AGENDA)
+    p.text((x + 60, y + 18), "AGENDA", 22, AGENDA, bold=True)
+    rows = []
+    for e in events[:10]:                               # more never fit
+        start = datetime.fromtimestamp(float(e["start"]))
+        when = "all day" if e.get("all_day") else "now" if start <= now else start.strftime("%H:%M")
+        rows.append((_day_name(start, now), when, str(e.get("title") or "")))
+    wide = lambda i, bold: max(int(p.d.textlength(r[i], font=p.f.get(20, bold))) for r in rows)
+    x0 = x + 18                                         # date, time, title: columns as wide as their texts
+    x1 = x0 + wide(0, True) + 14
+    x2 = x1 + wide(1, False) + 14
+    tw = x + w - 16 - x2
+    ry, bottom, last = y + 58, y + h - 10, None
+    for day, when, title in rows:
+        lines = wrap(p, title, 22, tw, 2)
+        rh = 28 * max(1, len(lines)) + 12
+        if ry + rh > bottom:
+            break
+        if day != last:
+            if last is not None:
+                p.d.line((x0, ry - 5, x + w - 18, ry - 5), fill=(62, 54, 88), width=1)
+            p.text((x0, ry + 1), day, 20, AGENDA if day in ("Today", "Tomorrow") else TEXT, bold=True)
+            last = day
+        p.text((x1, ry + 1), when, 20, GREY)
+        for i, ln in enumerate(lines):
+            p.text((x2, ry + 28 * i), ln, 22, TEXT, width=tw)
+        ry += rh
 
 
 @animated

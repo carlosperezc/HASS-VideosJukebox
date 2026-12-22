@@ -35,6 +35,9 @@ FONT_DIRS = ["/usr/local/share/fonts/barlow", os.path.join(os.path.dirname(__fil
              os.path.expanduser("~/AppData/Local/Microsoft/Windows/Fonts")]
 REGULAR = ["Barlow-Regular.ttf", "Roboto-Regular.ttf", "DejaVuSans.ttf", "segoeui.ttf", "arial.ttf"]
 BOLD = ["Barlow-Bold.ttf", "Roboto-Bold.ttf", "DejaVuSans-Bold.ttf", "segoeuib.ttf", "arialbd.ttf"]
+# Barlow Condensed, for lists that need more text per line (the agenda). Same folder; missing: the normal font
+NARROW = ["BarlowCondensed-Medium.ttf"]
+NARROW_BOLD = ["BarlowCondensed-Bold.ttf"]
 
 
 def _find(names: list[str], override: str = "") -> str:
@@ -52,6 +55,14 @@ class Fonts:
     def __init__(self, regular: str = "", bold: str = ""):
         self.regular = _find(REGULAR, regular)
         self.bold = _find(BOLD, bold)
+        self._narrow: Fonts | None = None
+
+    @property
+    def narrow(self) -> Fonts:
+        """The same, in Barlow Condensed."""
+        if self._narrow is None:
+            self._narrow = Fonts(_find(NARROW) or self.regular, _find(NARROW_BOLD) or self.bold)
+        return self._narrow
 
     @lru_cache(maxsize=64)
     def get(self, size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -65,7 +76,7 @@ class PanelData:
     pc: dict | None = None          # see ha.HomeAssistant.pc()
     video: dict | None = None       # the jukebox's meta for the playing item, + position
     music: dict | None = None       # Music Assistant on this Pi: title, artist, album, position, duration, cover
-    toast: tuple | None = None     # (title, text[, level[, icon]]): the notification on screen now
+    toast: tuple | None = None     # (title, text[, level[, icon[, colour]]]): the notification on screen now
     notes: list = field(default_factory=list)   # recent notifications, newest first: {title, text, level, icon, at}
     weather: str = ""
     wx: dict | None = None          # weather details for the gadget layout (ha.weather_info)
@@ -74,10 +85,14 @@ class PanelData:
     page: int = 0                   # idle layout: 0 clock/weather/network/PC, 1 PC details, 2 home lab
     homelab: dict | None = None     # lcd_notifier's summary: systems, problems, backups
     printer: dict | None = None     # the 3D printer while it prints (ha.printer_from_states)
-    tile: str = "notes"             # music layout, under the clock: notes, weather, nas, shares or backups
+    card: str = "weather"           # idle page 0, the card beside the clock: weather or agenda
+    tile: str = "notes"             # music layout, under the clock: notes, weather, agenda, nas, shares or backups
     span: tuple = ()                    # (screen width, video width): video mode's photo spans the whole screen
     title_layer: bool = False           # video and music: the agent slides the title lines in as their own layers
     backgrounds: dict = field(default_factory=dict)   # config "backgrounds": photo per full-width page, dim, blur
+    news: dict | None = None            # idle pages: lcd_notifier's headline as a card over the main card now
+    news_slide: dict | None = None      # video (bumper + next video's start) / music news tile: the headline
+                                        # whose lines slide in (news_lines; the agent's news_loop moves them)
 
 
 def fmt_time(s: float | None) -> str:
@@ -256,6 +271,17 @@ TOAST_LEVELS = {"info": (ACCENT, (22, 44, 60)), "ok": (GREEN, (24, 48, 30)),
                 "warn": (AMBER, (60, 44, 18)), "alarm": (RED, (66, 24, 34))}
 
 
+def toast_colours(level: str, color: str = "") -> tuple:
+    """(accent, card) of a banner: its own "#rrggbb" when it has one, else the level's."""
+    if color:
+        try:
+            c = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+            return c, tuple(round(b * 0.8 + v * 0.2) for b, v in zip(BG, c))
+        except ValueError:
+            pass
+    return TOAST_LEVELS.get(level, TOAST_LEVELS["info"])
+
+
 def wrap(p: Painter, s: str, size: int, width: int, max_lines: int) -> list[str]:
     """Words of s on at most max_lines lines of width px (the last one cut with "…")."""
     font = p.f.get(size, False)
@@ -283,17 +309,22 @@ WEATHER_ICONS = {"sun": ("sunny", False), "clear": ("clear-night", True), "moon"
                  "wind": ("windy", False)}
 
 
+REMINDER_ICONS = ("bin", "calendar")   # lcd_notifier's reminders (its README §6.0.5)
+
+
 def toast_note(data: PanelData) -> dict | None:
     """The notification on screen now as a note dict."""
     if not data.toast:
         return None
     t = tuple(data.toast) + ("info", "")
-    return {"title": t[0], "text": t[1], "level": t[2] or "info", "icon": t[3] or "", "at": data.now.timestamp()}
+    return {"title": t[0], "text": t[1], "level": t[2] or "info", "icon": t[3] or "",
+            "color": data.toast[4] if len(data.toast) > 4 else "", "at": data.now.timestamp()}
 
 
-def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=None) -> None:
+def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=None,
+               color: str = "") -> None:
     """The alert's icon centred on (cx, cy): a weather picture (animated by the agent, see img.info["anim"])
-    or a status symbol in the level colour."""
+    or a status symbol in the level colour (or the alert's own `color`)."""
     from . import gadgets as g
     if icon in WEATHER_ICONS:
         cond, night = WEATHER_ICONS[icon]
@@ -303,7 +334,7 @@ def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=
         if bg is not None:                           # the agent redraws this square a few times a second
             p.img.info["anim"] = (cond, night, x, y, size, bg)
         return
-    c = TOAST_LEVELS.get(lvl, TOAST_LEVELS["info"])[0]
+    c = toast_colours(lvl, color)[0]
     d, r = p.d, size // 2
     lw = max(3, size // 14)
     if icon in ("door", "door_open"):
@@ -314,6 +345,27 @@ def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=
             d.polygon([(x0, y0), (x0 + fw * 0.62, y0 + fh * 0.1), (x0 + fw * 0.62, y0 + fh * 0.96), (x0, y0 + fh)], fill=c)
         else:
             d.ellipse((x0 + fw * 0.68, cy - lw, x0 + fw * 0.68 + 2 * lw, cy + lw), fill=c)
+        return
+    if icon == "bin":                                # wheeled bin: lid, handle, body with ribs, wheel
+        hole = bg or BG
+        d.rounded_rectangle((cx - r * 0.22, cy - r * 0.98, cx + r * 0.22, cy - r * 0.6), lw, outline=c, width=lw)
+        d.rounded_rectangle((cx - r * 0.8, cy - r * 0.78, cx + r * 0.8, cy - r * 0.5), lw, fill=c)
+        d.polygon([(cx - r * 0.68, cy - r * 0.38), (cx + r * 0.68, cy - r * 0.38), (cx + r * 0.52, cy + r * 0.9),
+                   (cx - r * 0.52, cy + r * 0.9)], fill=c)
+        for k in (-0.28, 0, 0.28):
+            d.line((cx + r * k * 1.1, cy - r * 0.15, cx + r * k, cy + r * 0.55), fill=hole, width=lw)
+        d.ellipse((cx + r * 0.2, cy + r * 0.5, cx + r * 0.7, cy + r), fill=c, outline=hole, width=lw)
+        return
+    if icon == "calendar":                           # sheet with a header, two rings and day squares
+        hole = bg or BG
+        d.rounded_rectangle((cx - r * 0.85, cy - r * 0.7, cx + r * 0.85, cy + r * 0.9), lw * 2, outline=c, width=lw)
+        d.rectangle((cx - r * 0.8, cy - r * 0.6, cx + r * 0.8, cy - r * 0.2), fill=c)
+        for k in (-0.42, 0.42):
+            d.line((cx + r * k, cy - r * 0.98, cx + r * k, cy - r * 0.45), fill=hole, width=lw * 3)
+            d.line((cx + r * k, cy - r * 0.98, cx + r * k, cy - r * 0.5), fill=c, width=lw)
+        for i in range(6):
+            x0, y0 = cx + r * (-0.6 + 0.45 * (i % 3)), cy + r * (0.02 + 0.4 * (i // 3))
+            d.rectangle((x0, y0, x0 + r * 0.28, y0 + r * 0.25), fill=c)
         return
     if icon in ("shield", "shield_off"):
         pts = [(cx, cy - r * 0.9), (cx + r * 0.75, cy - r * 0.6), (cx + r * 0.65, cy + r * 0.3), (cx, cy + r * 0.9),
@@ -336,10 +388,11 @@ def alert_icon(p: Painter, icon: str, lvl: str, cx: int, cy: int, size: int, bg=
 
 def note_card(p: Painter, note: dict, x, y, w, h) -> None:
     """One notification, large: icon, title, wrapped text, time."""
-    accent, card = TOAST_LEVELS.get(note.get("level"), TOAST_LEVELS["info"])
+    accent, card = toast_colours(note.get("level"), note.get("color") or "")
     p.d.rounded_rectangle((x, y, x + w, y + h), 18, fill=card, outline=accent, width=2)
     isz = max(40, min(h - 36, 130))
-    alert_icon(p, note.get("icon") or "", note.get("level") or "info", x + 18 + isz // 2, y + h // 2, isz, bg=card)
+    alert_icon(p, note.get("icon") or "", note.get("level") or "info", x + 18 + isz // 2, y + h // 2, isz, bg=card,
+               color=note.get("color") or "")
     tx = x + 18 + isz + 22
     tw = x + w - 22 - tx
     p.text((tx, y + 22), note.get("title") or "", 30, accent, bold=True, width=tw)
@@ -366,7 +419,7 @@ def toast(p: Painter, data: PanelData, w):
     if not note:
         return
     title, msg, level, icon = note["title"], note["text"], note["level"], note["icon"]
-    accent, card = TOAST_LEVELS.get(level, TOAST_LEVELS["info"])
+    accent, card = toast_colours(level, note["color"])
     ix = 52 + (64 if icon else 0)                  # title after the icon
     tw = min(w // 3, 380)                          # widest title
     tx = ix + min(tw, int(p.d.textlength(title, font=p.f.get(28, True)))) + 36
@@ -375,7 +428,7 @@ def toast(p: Painter, data: PanelData, w):
     p.d.rounded_rectangle((20, 16, w - 20, 16 + h), 16, fill=card, outline=accent, width=2)
     p.d.rounded_rectangle((20, 16, 32, 16 + h), 6, fill=accent)
     if icon:
-        alert_icon(p, icon, level, 52 + 26, 16 + h // 2, 56, bg=card)
+        alert_icon(p, icon, level, 52 + 26, 16 + h // 2, 56, bg=card, color=note["color"])
     p.text((ix, 16 + h // 2), title, 28, accent, bold=True, anchor="lm", width=tw)
     y0 = 16 + h // 2 - 18 * (len(lines) - 1)
     for i, ln in enumerate(lines):
@@ -388,17 +441,40 @@ IDLE_BG = (6, 8, 12)
 PAGE_NAMES = {1: "pc", 2: "homelab", 3: "nas", 4: "backups"}   # idle page number -> its photo's name
 
 
+# The full-width pages sit on one grid: GRID_N equal columns, GRID_GAP between them, GRID_M at the edges.
+# A card spans 1, 2 or 3 columns, so every page has the same card edges and spacing (the idle news card
+# always takes the two middle columns). GRID_PAD: from a card's edge to its content.
+GRID_N, GRID_GAP, GRID_M, GRID_PAD, GRID_W = 4, 16, 12, 28, 1920
+GRID_COL = (GRID_W - 2 * GRID_M - (GRID_N - 1) * GRID_GAP) // GRID_N      # 462
+
+
+def grid(i: int, n: int = 1) -> tuple[int, int]:
+    """(x0, x1) of a card starting at column i (0..GRID_N-1) and spanning n columns."""
+    x0 = GRID_M + i * (GRID_COL + GRID_GAP)
+    return x0, x0 + n * GRID_COL + (n - 1) * GRID_GAP
+
+
+def grid_in(i: int, n: int = 1) -> tuple[int, int]:
+    """(x, width) of the content inside that card."""
+    x0, x1 = grid(i, n)
+    return x0 + GRID_PAD, x1 - x0 - 2 * GRID_PAD
+
+
+def grid_gap(i: int) -> int:
+    """x of the middle of the gap after column i (a page's separator line)."""
+    return grid(i)[1] + GRID_GAP // 2
+
+
 # Frosted-glass cards behind each section of the full-width pages: (x0, x1) of each, full height less a margin.
-# The pages' own column lines fall in the gaps.
 GLASS_CARDS = {
-    "main": [(12, 390), (935, 1385), (1405, -12)],          # the weather card is its own rounded photo
-    "main_print": [(12, 390), (410, 1385), (1405, -12)],    # while the 3D printer prints
-    "music": [(12, 1416), (1428, -12)],                     # cover + what plays | clock + the tiles
-    "video": [(12, -12)],                                   # beside the video: one panel, the PC strip in it
-    "pc": [(12, 572), (584, 1062), (1072, 1474), (1480, -12)],
-    "homelab": [(12, 390), (410, 1490), (1510, -12)],
-    "nas": [(12, 540), (560, 1530), (1550, -12)],
-    "backups": [(12, 390), (410, 1495), (1508, -12)],
+    "main": [grid(0), grid(2), grid(3)],         # the weather card (column 1) is its own rounded photo
+    "main_print": [grid(0), grid(1, 2), grid(3)],    # while the 3D printer prints
+    "music": [grid(0, 3), grid(3)],              # cover + what plays | clock + the tiles
+    "video": [(12, -12)],                        # beside the video: one panel, the PC strip in it
+    "pc": [grid(0), grid(1), grid(2), grid(3)],
+    "homelab": [grid(0), grid(1, 2), grid(3)],
+    "nas": [grid(0), grid(1, 2), grid(3)],
+    "backups": [grid(0), grid(1, 2), grid(3)],
 }
 
 
@@ -548,24 +624,32 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
             img.info.pop("meters", None)
         return img
     cs = min(300, h - 190)
-    g.analog_clock(img, data.now, 200, 22 + cs // 2, cs)
-    g.big_date(p, data.now, 200, 22 + cs + 14)
+    cx = sum(grid(0)) // 2
+    g.analog_clock(img, data.now, cx, 22 + cs // 2, cs)
+    g.big_date(p, data.now, cx, 22 + cs + 14)
     sep = (34, 40, 50)
     if data.printer:                               # printing: the print takes weather + network
-        for sx in (400, 1395):
+        for sx in (grid_gap(0), grid_gap(2)):
             p.d.line((sx, 30, sx, h - 30), fill=sep, width=1)
-        g.print_block(p, data.printer, data.now, 430, 20, 940, h - 40)
+        px, pw = grid_in(1, 2)
+        g.print_block(p, data.printer, data.now, px, 20, pw, h - 40)
     else:
-        for sx in (400, 925, 1395):
+        for sx in (grid_gap(0), grid_gap(1), grid_gap(2)):
             p.d.line((sx, 30, sx, h - 30), fill=sep, width=1)
-        if data.wx:                                # on its photo, animated (scenes.py)
-            g.weather_scene(p, data.wx, data.now, 410, 14, 505, h - 28, "idle",
+        wx0, wx1 = grid(1)
+        events = g.agenda_left(data.homelab, data.now) if data.card == "agenda" else []
+        if events:
+            g.agenda_card(p, events, data.now, wx0, 14, wx1 - wx0, h - 28)
+        elif data.wx:                              # on its photo, animated (scenes.py)
+            g.weather_scene(p, data.wx, data.now, wx0, 14, wx1 - wx0, h - 28, "idle",
                             None if img.info.get("photo") else (6, 8, 12),
                             animate=not toast_note(data))
         else:
-            g.weather_block(p, data.wx, data.now, 430, 18, 465, h - 36)
-        g.net_meter(p, data.pc, data.net, 950, 20, 420, h - 40)
-    g.pc_summary(p, data.pc, pc_name, 1420, 20, w - 1450, h - 40)
+            g.weather_block(p, data.wx, data.now, wx0 + 20, 18, wx1 - wx0 - 40, h - 36)
+        nx, nw = grid_in(2)
+        g.net_meter(p, data.pc, data.net, nx - 8, 20, nw + 16, h - 40)
+    sx, sw = grid_in(3)
+    g.pc_summary(p, data.pc, pc_name, sx - 8, 20, sw + 16, h - 40)
     toast(p, data, w)
     if toast_note(data):                           # the banner is on top: the clock keeps still
         img.info.pop("clock", None)
@@ -580,13 +664,26 @@ def render_video(data: PanelData, fonts: Fonts, size=(1100, 462), pc_name="PC") 
     x = 36
     kind = {"bumper": "TV BREAK", "episode": "TV"}.get(v.get("kind", ""), "NOW PLAYING")
     head = f"{kind} · {v['mix']}" if v.get("mix") else kind
+    if data.news_slide:                            # a bumper and the next video's first seconds: the news
+        head = "TV BREAK · NEWS" if v.get("kind") == "bumper" else f"{kind} · NEWS"
     p.text((x, 28), head, 22, ACCENT, bold=True, width=w - 240)
     p.text((w - 36, 28), data.now.strftime("%H:%M"), 34, TEXT, bold=True, anchor="ra")
+    up = v.get("up_next") or []
+    note = toast_note(data)
+    if data.news_slide:                            # its lines slide where the title lines go (agent news_loop)
+        if not data.title_layer:
+            draw_title_lines(p, news_lines(data.news_slide, "video", size, fonts))
+        if up:
+            p.text((x, 310), "UP NEXT", 20, GREY, bold=True)
+            p.text((x + 114, 308), up[0], 24, GREY, width=w - 72 - 114)
+        if note:
+            note_card(p, note, 20, h - 130, w - 40, 114)
+        else:
+            pc_strip(p, data.pc, 20, h - 92, w - 40, 76, pc_name)
+        return img
     if not data.title_layer:
         draw_title_lines(p, title_lines("video", v, size))
     p.progress(x, 192, w - 72, v.get("position"), v.get("duration"))
-    up = v.get("up_next") or []
-    note = toast_note(data)
     if up:
         p.text((x, 236), "UP NEXT", 20, GREY, bold=True)
         for i, line in enumerate(up[:2 if note else 3]):
@@ -617,18 +714,23 @@ def music_text_box(size: tuple) -> tuple[int, int]:
     w, h = size
     side = h - 60
     x = 30 + side + 44
-    return x, w - x - 470 - 40
+    return x, min(w, GRID_W) - MUSIC_COL - 22 - GRID_GAP - GRID_PAD - x   # to GRID_PAD inside the card
 
 
 def draw_title_lines(p: Painter, lines: list[tuple]) -> None:
     for text, size, color, bold, x, y, width in lines:
+        if isinstance(text, Image.Image):          # a picture line (news: logo, section, date)
+            p.img.paste(text, (x, y), text)
+            continue
         p.text((x, y), text, size, color, bold=bold, width=width)
 
 
 def title_line_image(line: tuple, fonts: Fonts) -> tuple[Image.Image, int]:
     """One title line on a transparent picture, and how far above the line's y the picture starts.
-    Tall enough for accents above and descenders below."""
+    Tall enough for accents above and descenders below. A picture line is used as it is."""
     text, size, color, bold, x, y, width = line
+    if isinstance(text, Image.Image):
+        return text, 0
     pad = size // 4
     img = Image.new("RGBA", (width, size + 2 * pad), (0, 0, 0, 0))
     Painter(img, fonts).text((0, pad), text, size, color, bold=bold, width=width)
@@ -667,7 +769,7 @@ def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") 
         p.card(30, 30, side, side)
         p.text((30 + side // 2, 30 + side // 2), "♪", 160, DIM, anchor="mm")
     x, tw = music_text_box(size)
-    col = 470                                    # right column: clock + PC
+    col = MUSIC_COL                              # right column: clock + PC
     p.text((x, 50), f"MUSIC · {m['player']}" if m.get("player") else "MUSIC", 22, ACCENT, bold=True,
            width=tw - (110 if m.get("state") == "paused" else 0))
     if not data.title_layer:
@@ -689,9 +791,13 @@ def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") 
     lab = data.homelab or {}
     if note:                                       # under the clock: the notification now,
         note_card(p, note, rx - 16, 180, col - 24, h - 200)
+    elif data.tile == "news" and data.news_slide:  # a headline (its lines slide: agent news_loop)
+        news_tile(p, data.news_slide, size, fonts, lines=not data.title_layer)
     elif data.tile == "weather" and data.wx:       # else the tiles in turn (agent.music_tile)
         g.weather_scene(p, data.wx, data.now, rx - 16, 180, col - 8, h - 200, "tile",
                         None if img.info.get("photo") else BG)
+    elif data.tile == "agenda" and g.agenda_left(lab, data.now):
+        g.agenda_card(p, g.agenda_left(lab, data.now), data.now, rx - 16, 180, col - 8, h - 200)
     elif data.tile == "nas" and lab.get("pools"):
         g.tile_nas(p, lab, rx, 186, col - 40, h - 206)
     elif data.tile == "shares" and lab.get("shares"):
@@ -741,7 +847,216 @@ def pc_compact(p: Painter, pc: dict | None, x, y, w, name="PC") -> None:
 
 
 def render(mode: str, data: PanelData, fonts: Fonts, size: tuple[int, int], pc_name="PC") -> Image.Image:
-    return {"video": render_video, "music": render_music}.get(mode, render_idle)(data, fonts, size, pc_name)
+    img = {"video": render_video, "music": render_music}.get(mode, render_idle)(data, fonts, size, pc_name)
+    if data.news and mode == "idle":                 # in the page's middle card, the side cards stay
+        x0, x1 = news_idle_box(data, size)
+        news_card(Painter(img, fonts), data.news, data.now, x0, 12, x1, size[1] - 12)
+        info = img.info                              # the agent's own layers under the card go
+        info.pop("meters", None)
+        if info.get("anim") and x0 - info["anim"][4] < info["anim"][2] < x1:
+            info.pop("anim")
+        if info.get("clock") and x0 - info["clock"][2] < info["clock"][0] < x1:
+            info.pop("clock")
+        if info.get("scene") is not None and x0 - info["scene"].w < info["scene"].x < x1:
+            info.pop("scene")
+    return img
+
+
+# ---------------- lcd_notifier's news (its news.py): one headline in a card ----------------
+NEWS_X1 = {"idle": grid(0, 3)[1], "music": grid(0, 3)[1]}   # left of the clock column (GLASS_CARDS)
+def news_idle_box(data, size: tuple) -> tuple:
+    """(x0, x1) of the idle news card: the two middle columns of the grid, on every page."""
+    x0, x1 = grid(1, 2)
+    return x0, min(x1, size[0] - GRID_M)
+
+
+MUSIC_COL = GRID_W - grid(3)[0] - 22    # render_music's right column (clock + tile), from the right edge (452)
+
+
+def news_tile_box(size: tuple) -> tuple:
+    """Music page: the news tile under the clock (x0, y0, x1, y1), the agenda card's place."""
+    w, h = size
+    rx = w - MUSIC_COL
+    return rx - 16, 180, w - 24, h - 20
+
+
+def news_head_image(news: dict, fonts: Fonts, width: int, logo_h: int, small: bool) -> Image.Image:
+    """The first sliding line: the logo, then the section and the date beside it (transparent)."""
+    key, logo = news_logo(news)
+    img = Image.new("RGBA", (width, logo_h + 4), (0, 0, 0, 0))
+    p = Painter(img, fonts)
+    tx = 0
+    if logo is not None:
+        k = min(logo_h / logo.height, (150 if small else 200) / logo.width)
+        lg = logo.resize((max(1, round(logo.width * k)), max(1, round(logo.height * k))), Image.LANCZOS)
+        img.paste(lg, (0, (logo_h - lg.height) // 2), lg)
+        tx = lg.width + (14 if small else 18)
+    else:
+        p.text((0, 4), news.get("source") or "", 24 if small else 30, TEXT, bold=True)
+        tx = int(p.d.textlength(news.get("source") or "", font=fonts.get(24 if small else 30, True))) + 16
+    fs = 17 if small else 20
+    if news.get("kicker"):
+        p.text((tx, 0), str(news["kicker"]).upper(), fs, ACCENT, bold=True, width=width - tx)
+    if news.get("published"):
+        d = datetime.fromtimestamp(float(news["published"]))
+        p.text((tx, fs + 5), f"{d:%a} {d.day} {d:%b} · {d:%H:%M}", fs, GREY, width=width - tx)
+    return img
+
+
+def news_lines(news: dict, where: str, size: tuple, fonts: Fonts) -> list[tuple]:
+    """The headline as sliding lines, title_lines' format: the logo line (a picture), the title, the
+    description. where "video": the video panel's title place (size = the panel); "music": the tile
+    under the clock (size = the whole page)."""
+    p = Painter(Image.new("RGB", (8, 8)), fonts)
+    if where == "video":
+        w, h = size
+        x, y, tw = 36, 64, w - 72
+        logo_h, small, tsz, tlh, tmax, dsz, dlh, dmax = 48, False, 40, 48, 2, 26, 32, 2
+    else:
+        x0, y0, x1, y1 = news_tile_box(size)
+        x, y, tw = x0 + 22, y0 + 18, x1 - x0 - 44
+        logo_h, small, tsz, tlh, tmax, dsz, dlh, dmax = 38, True, 28, 34, 3, 20, 26, 2
+    out = [(news_head_image(news, fonts, tw, logo_h, small), 0, TEXT, False, x, y, tw)]
+    y += logo_h + (16 if small else 18)
+    for line in _wrap_font(p, str(news.get("title") or ""), fonts.get(tsz, True), tw, tmax):
+        out.append((line, tsz, TEXT, True, x, y, tw))
+        y += tlh
+    y += 8
+    for line in _wrap_font(p, str(news.get("desc") or ""), fonts.get(dsz, False), tw, dmax):
+        out.append((line, dsz, (176, 186, 196), False, x, y, tw))
+        y += dlh
+    return out
+
+
+def news_tile(p: Painter, news: dict, size: tuple, fonts: Fonts, lines: bool) -> None:
+    """Music page: the tile's card (the logo big and blurred) and, without title layers, its lines."""
+    x0, y0, x1, y1 = news_tile_box(size)
+    w, h = x1 - x0, y1 - y0
+    card = Image.new("RGBA", (w, h), NEWS_CARD + (255,))
+    key, logo = news_logo(news)
+    if logo is not None:
+        card.alpha_composite(_news_glow(key, logo, w, h))
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), 18, fill=255)
+    p.img.paste(card.convert(p.img.mode), (x0, y0), mask)
+    p.d.rounded_rectangle((x0, y0, x1, y1), 18, outline=(70, 80, 92), width=1)
+    count, pos = int(news.get("count") or 0), int(news.get("pos") or 0)
+    for i in range(count if count > 1 else 0):
+        cx = x0 + 27 + i * 14
+        p.d.ellipse((cx - 4, y1 - 22, cx + 4, y1 - 14), fill=TEXT if i == pos - 1 else DIM)
+    if lines:
+        draw_title_lines(p, news_lines(news, "music", p.img.size, fonts))
+NEWS_CARD = (16, 22, 30)
+_news_cache: dict = {}   # (feed, logo digest[, w, h]) -> decoded logo / its blurred card background
+
+
+def news_logo(news: dict) -> tuple:
+    """(cache key, the headline's logo RGBA) from its PNG in base64, decoded once; (None, None) without one."""
+    b64 = news.get("logo") or ""
+    if not b64:
+        return None, None
+    import base64
+    import hashlib
+    key = (news.get("feed"), hashlib.sha1(b64.encode()).hexdigest())
+    if key not in _news_cache:
+        import io
+        if len(_news_cache) > 16:
+            _news_cache.clear()
+        try:
+            _news_cache[key] = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGBA")
+        except Exception:  # noqa: BLE001 - a bad picture: no logo
+            _news_cache[key] = None
+    return key, _news_cache[key]
+
+
+def _news_glow(key: tuple, logo: Image.Image, w: int, h: int) -> Image.Image:
+    """The logo big, blurred and faint: the card's background (RGBA, w x h), made once per size."""
+    gk = key + (w, h)
+    if gk in _news_cache:
+        return _news_cache[gk]
+    from PIL import ImageFilter
+    k = min(w * 0.75 / logo.width, h * 1.1 / logo.height)
+    big = logo.resize((max(1, round(logo.width * k)), max(1, round(logo.height * k))), Image.LANCZOS)
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    layer.paste(big, (w - big.width + w // 12, (h - big.height) // 2), big)
+    layer = layer.filter(ImageFilter.GaussianBlur(18))
+    layer.putalpha(layer.getchannel("A").point(lambda a: a * 24 // 100))
+    _news_cache[gk] = layer
+    return layer
+
+
+def _wrap_font(p: Painter, s: str, font, width: int, max_lines: int) -> list[str]:
+    """Words of s on at most max_lines lines of width px with this font; the last cut with "…"."""
+    lines, cur = [], ""
+    for word in s.split():
+        t = f"{cur} {word}".strip()
+        if cur and p.d.textlength(t, font=font) > width:
+            lines.append(cur)
+            cur = word
+            if len(lines) == max_lines:
+                last = lines[-1]
+                while " " in last and p.d.textlength(last + "…", font=font) > width:
+                    last = last.rsplit(" ", 1)[0]
+                lines[-1] = last + "…"
+                return lines
+        else:
+            cur = t
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def news_card(p: Painter, news: dict, now: datetime, x0: int, y0: int, x1: int, y1: int,
+              clock: bool = False) -> None:
+    """A card: logo, section, date and time, the title (bold, up to 3 lines), the description, the
+    item's place in its feed; the logo big and blurred behind it all. clock: the time top right (video
+    mode, whose panel it replaces; the other pages keep their own clock)."""
+    _I = Image
+    w, h = x1 - x0, y1 - y0
+    card = _I.new("RGBA", (w, h), NEWS_CARD + (255,))
+    key, logo = news_logo(news)
+    if logo is not None:
+        card.alpha_composite(_news_glow(key, logo, w, h))
+    mask = _I.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), 22, fill=255)
+    p.img.paste(card.convert(p.img.mode), (x0, y0), mask)
+    p.d.rounded_rectangle((x0, y0, x1, y1), 22, outline=(70, 80, 92), width=1)
+    x = x0 + 30
+    lx = x
+    if logo is not None:                             # 64 px high, at most 260 wide
+        k = min(64 / logo.height, 260 / logo.width)
+        small = logo.resize((max(1, round(logo.width * k)), max(1, round(logo.height * k))), _I.LANCZOS)
+        p.img.paste(small, (x, y0 + 24 + (64 - small.height) // 2), small)
+        lx = x + small.width + 22
+    else:
+        p.text((x, y0 + 34), news.get("source") or "", 30, TEXT, bold=True)
+        lx = x + int(p.d.textlength(news.get("source") or "", font=p.f.get(30, True))) + 22
+    if news.get("kicker"):
+        p.text((lx, y0 + 28), str(news["kicker"]).upper(), 22, ACCENT, bold=True, width=x1 - lx - (150 if clock else 30))
+    if news.get("published"):
+        d = datetime.fromtimestamp(float(news["published"]))
+        p.text((lx, y0 + 56), f"{d:%a} {d.day} {d:%b} · {d:%H:%M}", 24, GREY)
+    if clock:
+        p.text((x1 - 30, y0 + 24), now.strftime("%H:%M"), 40, TEXT, bold=True, anchor="ra")
+    tw = x1 - 30 - x
+    tf = p.f.get(44, True)
+    ty = y0 + 116
+    for i, line in enumerate(_wrap_font(p, str(news.get("title") or ""), tf, tw, 3)):
+        p.d.text((x, ty), line, font=tf, fill=TEXT)
+        ty += 50
+    df = p.f.get(28, False)
+    dy = ty + 14
+    room = max(0, (y1 - 40 - dy) // 34)
+    for line in _wrap_font(p, str(news.get("desc") or ""), df, tw, room) if room else []:
+        p.d.text((x, dy), line, font=df, fill=(176, 186, 196))
+        dy += 34
+    count, pos = int(news.get("count") or 0), int(news.get("pos") or 0)
+    if count > 1:
+        for i in range(count):
+            cx = x + 5 + i * 16
+            p.d.ellipse((cx - 5, y1 - 31, cx + 5, y1 - 21), fill=TEXT if i == pos - 1 else DIM)
+        p.text((x1 - 30, y1 - 26), f"{news.get('source') or ''}  {pos}/{count}".strip(), 18, DIM, bold=True,
+               anchor="rm")
 
 
 def bgra(img: Image.Image) -> bytes:

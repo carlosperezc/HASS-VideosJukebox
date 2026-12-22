@@ -368,7 +368,9 @@ def test_home_lab_page_comes_from_lcd_notifiers_summary(tmp_path):
         am.time.monotonic = real
     assert set(seen) == {0, 2}
     img = render("idle", PanelData(page=2, homelab=lab), Fonts(), (1920, 462))
-    assert img.getpixel((653, 140)) == RED                                    # Docker's tile stripe
+    from mvpi.panel import grid_in
+    tx, tw = grid_in(1, 2)                   # the tiles: 5 across the two middle grid columns
+    assert img.getpixel((tx + (tw - 4 * 14) // 5 + 14 + 3, 140)) == RED      # Docker's tile stripe
 
 
 def test_3d_print_replaces_weather_while_printing():
