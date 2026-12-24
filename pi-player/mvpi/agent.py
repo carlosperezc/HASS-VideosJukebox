@@ -981,7 +981,7 @@ class Agent:
                         specs = await asyncio.to_thread(panelmod.news_lines, m["_news"], mode,
                                                         (pw, self.cfg.height), self.fonts)
                     else:
-                        specs = panelmod.title_lines(mode, m, (pw, self.cfg.height))
+                        specs = panelmod.title_lines(mode, m, (pw, self.cfg.height), self.fonts)
                     for n, (oid, spec) in enumerate(zip(ids, specs)):
                         img, pad = await asyncio.to_thread(panelmod.title_line_image, spec, self.fonts)
                         bw, rows = img.size

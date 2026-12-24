@@ -706,7 +706,8 @@ def _tile_weather_text(p: Painter, wx: dict, w: int, h: int, size: int) -> None:
     """The music column's weather card text, the icon (size) being on the left."""
     cond = wx.get("cond", "")
     tx = 18 + size + 20
-    tw = w - 20 - tx
+    wide = w >= 600                                 # room for a second column: the details
+    tw = w - (300 if wide else 20) - tx
     unit = wx.get("unit", "°C").replace(" ", "")
     p.text((tx, 20), wx.get("place", ""), 22, ACCENT, bold=True, width=tw)
     p.text((tx, 50), _n(wx.get("temp"), "%.1f") + unit, 60, LIME, bold=True, width=tw)
@@ -720,6 +721,35 @@ def _tile_weather_text(p: Painter, wx: dict, w: int, h: int, size: int) -> None:
     if wx.get("wind") is not None:
         bits.append(f"{_n(wx['wind'])} {wx.get('wind_unit', 'km/h')}")
     p.text((tx, 196), "  ·  ".join(bits), 22, TEXT, width=tw)
+    if not wide:
+        return
+    rows = [("Feels like", _n(wx.get("feels")) + "°" if wx.get("feels") is not None else None),
+            ("Precip", _n(wx.get("precip")) + "%" if wx.get("precip") is not None else None),
+            ("Pressure", f"{_n(wx.get('pressure'))} {wx.get('pressure_unit', 'hPa')}"
+             if wx.get("pressure") is not None else None),
+            ("Visibility", f"{_n(wx.get('visibility'))} {wx.get('visibility_unit', 'km')}"
+             if wx.get("visibility") is not None else None),
+            ("Sunrise", wx.get("sunrise")), ("Sunset", wx.get("sunset"))]
+    for i, (label, val) in enumerate([r for r in rows if r[1]]):
+        p.text((w - 270, 24 + i * 38), label, 22, GREY)
+        p.text((w - 24, 24 + i * 38), val, 22, TEXT, bold=True, anchor="ra")
+
+
+def weather_brief(p: Painter, wx: dict, x, y, w) -> None:
+    """The weather in short, beside the music page's clock: icon, temperature, sky, high / low and feels like."""
+    cond = wx.get("cond", "")
+    pic = weather_icon(cond, 104, bool(wx.get("night")))
+    p.img.paste(pic, (x, y + 8), pic)
+    tx = x + 124
+    temp = _n(wx.get("temp")) + wx.get("unit", "°C").replace(" ", "")
+    p.text((tx, y), temp, 52, LIME, bold=True)
+    left = tx + int(p.d.textlength(temp, font=p.f.get(52, True))) + 16
+    p.text((left, y + 24), wx.get("place", ""), 22, ACCENT, bold=True, width=max(40, x + w - left))
+    p.text((tx, y + 66), COND_NAMES.get(cond, str(cond).replace("-", " ").capitalize()), 24, TEXT, width=w - 124)
+    bits = [f"Hi {_n(wx['hi'])}°  Lo {_n(wx.get('lo'))}°"] if wx.get("hi") is not None else []
+    if wx.get("feels") is not None:
+        bits.append(f"Feels {_n(wx['feels'])}°")
+    p.text((tx, y + 100), "  ·  ".join(bits), 22, GREY, width=w - 124)
 
 
 def weather_scene(p: Painter, wx: dict, now: datetime, x, y, w, h, kind: str, outside, animate=True) -> None:

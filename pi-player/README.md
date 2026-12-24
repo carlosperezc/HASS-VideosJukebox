@@ -40,8 +40,9 @@ Built for a **Raspberry Pi 2** and a **1920x462 bar screen**:
   the config: one path per page, plus `dim`, `blur` and `glass`). It is scaled to cover the page,
   softened and darkened, and each section of the page sits on a frosted glass panel over it. Replace the file to change it; a missing file leaves the plain colour. While a video plays, the video photo spans the whole screen and the video sits in a
   rounded frame cut from it, like the panel beside it (`video_bezel`, on by default).
-- **Music column.** While music plays, the right column turns every `tile_s` (15 s) through notes + PC,
-  weather, NAS, shares and backups.
+- **Music page.** What plays takes 60% of the screen (`MUSIC_CARD` in `panel.py`), the clock card the rest: time,
+  date and the weather in short, over a tile that changes every `tile_s` (15 s): the news and the agenda in turn,
+  or without them notes + PC, weather, NAS, shares and backups.
 - **Music.** squeezelite makes the Pi a Music Assistant player on the USB audio adapter. A video pauses
   the music; music started from Music Assistant pauses the video (shown as paused in HA).
 

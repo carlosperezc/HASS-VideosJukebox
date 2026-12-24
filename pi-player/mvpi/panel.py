@@ -465,11 +465,16 @@ def grid_gap(i: int) -> int:
     return grid(i)[1] + GRID_GAP // 2
 
 
+# The music page has its own split: what plays on 60 % of the screen, the clock and the tiles on the rest.
+MUSIC_CARD = (GRID_M, GRID_M + GRID_W * 60 // 100)                        # 12..1164
+MUSIC_SIDE = (MUSIC_CARD[1] + GRID_GAP, GRID_W - GRID_M)                  # 1180..1908
+
+
 # Frosted-glass cards behind each section of the full-width pages: (x0, x1) of each, full height less a margin.
 GLASS_CARDS = {
     "main": [grid(0), grid(2), grid(3)],         # the weather card (column 1) is its own rounded photo
     "main_print": [grid(0), grid(1, 2), grid(3)],    # while the 3D printer prints
-    "music": [grid(0, 3), grid(3)],              # cover + what plays | clock + the tiles
+    "music": [MUSIC_CARD, MUSIC_SIDE],           # cover + what plays | clock + the tiles
     "video": [(12, -12)],                        # beside the video: one panel, the PC strip in it
     "pc": [grid(0), grid(1), grid(2), grid(3)],
     "homelab": [grid(0), grid(1, 2), grid(3)],
@@ -695,9 +700,16 @@ def render_video(data: PanelData, fonts: Fonts, size=(1100, 462), pc_name="PC") 
     return img
 
 
-def title_lines(mode: str, v: dict, size: tuple) -> list[tuple]:
+def fit_size(fonts: Fonts | None, text: str, size: int, least: int, bold: bool, width: int) -> int:
+    """The largest font size from `size` down to `least` at which text fits in width (else least: it is cut)."""
+    while fonts and size > least and fonts.get(size, bold).getlength(text) > width:
+        size -= 2
+    return size
+
+
+def title_lines(mode: str, v: dict, size: tuple, fonts: Fonts | None = None) -> list[tuple]:
     """The now-playing lines the agent slides in, in order: (text, font size, colour, bold, x, y, width),
-    in the panel's coordinates. The panel draws the same lines when they are not sliding."""
+    in the panel's coordinates. Music: with fonts, a long line gets smaller before it is cut. The panel draws the same lines when they are not sliding."""
     w, h = size
     if mode == "video":
         title = v.get("title") or ""
@@ -705,8 +717,13 @@ def title_lines(mode: str, v: dict, size: tuple) -> list[tuple]:
             title = f"{title}  ({v['year']})"
         return [(v.get("artist") or "", 44, TEXT, True, 36, 70, w - 72), (title, 36, ACCENT, False, 36, 128, w - 72)]
     x, tw = music_text_box(size)
-    return [(v.get("title") or "", 56, TEXT, True, x, 96, tw), (v.get("artist") or "", 40, ACCENT, False, x, 172, tw),
-            (v.get("album") or "", 30, GREY, False, x, 228, tw)]
+    out = []
+    for text, fs, least, color, bold, y in ((v.get("title") or "", 56, 38, TEXT, True, 96),
+                                            (v.get("artist") or "", 40, 30, ACCENT, False, 172),
+                                            (v.get("album") or "", 30, 24, GREY, False, 228)):
+        fit = fit_size(fonts, text, fs, least, bold, tw)
+        out.append((text, fit, color, bold, x, y + (fs - fit) // 2, tw))
+    return out
 
 
 def music_text_box(size: tuple) -> tuple[int, int]:
@@ -773,7 +790,7 @@ def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") 
     p.text((x, 50), f"MUSIC · {m['player']}" if m.get("player") else "MUSIC", 22, ACCENT, bold=True,
            width=tw - (110 if m.get("state") == "paused" else 0))
     if not data.title_layer:
-        draw_title_lines(p, title_lines("music", m, size))
+        draw_title_lines(p, title_lines("music", m, size, fonts))
     if m.get("state") == "paused":
         p.text((x + tw, 50), "PAUSED", 22, AMBER, bold=True, anchor="ra")
     p.progress(x, 292, tw, m.get("position"), m.get("duration"))
@@ -788,6 +805,8 @@ def render_music(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") 
     pc = data.pc
     note = toast_note(data)
     from . import gadgets as g
+    if data.wx and (note or data.tile != "weather"):   # beside the clock, unless the tile below shows it
+        g.weather_brief(p, data.wx, rx + 250, 30, w - 40 - (rx + 250))
     lab = data.homelab or {}
     if note:                                       # under the clock: the notification now,
         note_card(p, note, rx - 16, 180, col - 24, h - 200)
@@ -863,14 +882,14 @@ def render(mode: str, data: PanelData, fonts: Fonts, size: tuple[int, int], pc_n
 
 
 # ---------------- lcd_notifier's news (its news.py): one headline in a card ----------------
-NEWS_X1 = {"idle": grid(0, 3)[1], "music": grid(0, 3)[1]}   # left of the clock column (GLASS_CARDS)
+NEWS_X1 = {"idle": grid(0, 3)[1], "music": MUSIC_CARD[1]}   # left of the clock column (GLASS_CARDS)
 def news_idle_box(data, size: tuple) -> tuple:
     """(x0, x1) of the idle news card: the two middle columns of the grid, on every page."""
     x0, x1 = grid(1, 2)
     return x0, min(x1, size[0] - GRID_M)
 
 
-MUSIC_COL = GRID_W - grid(3)[0] - 22    # render_music's right column (clock + tile), from the right edge (452)
+MUSIC_COL = GRID_W - MUSIC_SIDE[0] - 22    # render_music's right column (clock + tile), from the right edge (718)
 
 
 def news_tile_box(size: tuple) -> tuple:
@@ -915,13 +934,14 @@ def news_lines(news: dict, where: str, size: tuple, fonts: Fonts) -> list[tuple]
     else:
         x0, y0, x1, y1 = news_tile_box(size)
         x, y, tw = x0 + 22, y0 + 18, x1 - x0 - 44
-        logo_h, small, tsz, tlh, tmax, dsz, dlh, dmax = 38, True, 28, 34, 3, 20, 26, 2
+        logo_h, small, tsz, tlh, tmax, dsz, dlh, dmax = 38, True, 30, 36, 3, 22, 28, 4
     out = [(news_head_image(news, fonts, tw, logo_h, small), 0, TEXT, False, x, y, tw)]
     y += logo_h + (16 if small else 18)
     for line in _wrap_font(p, str(news.get("title") or ""), fonts.get(tsz, True), tw, tmax):
         out.append((line, tsz, TEXT, True, x, y, tw))
         y += tlh
     y += 8
+    dmax = min(dmax, 6 - len(out))                 # the agent has 6 layers for them (NEWS_LINES)
     for line in _wrap_font(p, str(news.get("desc") or ""), fonts.get(dsz, False), tw, dmax):
         out.append((line, dsz, (176, 186, 196), False, x, y, tw))
         y += dlh
