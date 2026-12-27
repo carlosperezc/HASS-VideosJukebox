@@ -27,6 +27,13 @@ pc:                                 # sensors published by PC Monitor (X:\PC_Mon
   prefix: sensor.hackintosh_
   disks: [c, d, f, i, j]
 
+# More hosts running PC Monitor: each gets an idle page like the PC's, plus temperature, load and network
+# when it has few cores. Linux disks are named after the mount point: root (/), mnt_data (/mnt/data).
+# servers:
+#   - name: homeserver
+#     prefix: sensor.homeserver_
+#     disks: [root, mnt_data]
+
 # lcd_notifier alerts (X:\lcd_notifier): this screen joins its LCD displays on MQTT and shows their
 # alerts as a banner. Login: MQTT_USER / MQTT_PASS in /etc/mvpi/mvpi.env. In lcd_notifier's config.yaml,
 # add the id to alerts.devices (and printer.devices for the 3D-print progress). Leave out to turn it off.
@@ -43,7 +50,7 @@ backgrounds:
   main: /usr/local/share/mvpi/backgrounds/main.jpg        # clock, weather, network, PC
   music: /usr/local/share/mvpi/backgrounds/music.jpg      # Music Assistant playing on this Pi
   video: /usr/local/share/mvpi/backgrounds/video.jpg      # beside a playing video (video_width less wide)
-  pc: /usr/local/share/mvpi/backgrounds/pc.png            # PC details
+  pc: /usr/local/share/mvpi/backgrounds/pc.png            # PC details, and the servers' unless "server:" names another
   homelab: /usr/local/share/mvpi/backgrounds/homelab.png  # systems + backups lines
   nas: /usr/local/share/mvpi/backgrounds/nas.png          # pools, shares, disk temperatures
   backups: /usr/local/share/mvpi/backgrounds/backups.png  # jobs, backup disks

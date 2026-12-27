@@ -302,6 +302,56 @@ def test_pc_sensors_named_after_their_display_names_are_found():
     assert pc["disks"] == [{"mount": "C:", "label": "WINDOWS", "used": 69.5, "free": 283.5, "total": None}]
 
 
+def test_server_page_like_the_pcs(tmp_path):
+    """Each host under `servers:` gets its own idle page after the PC's, while its sensors come."""
+    from mvpi.panel import SERVER_PAGE, Fonts, PanelData, render
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("servers:\n  - {name: srv, prefix: sensor.srv_, disks: [root, mnt_data]}\n", encoding="utf-8")
+    c = Config.load(str(cfg))
+    c.shm_dir, c.idle_page_s, c.pc_disks, c.printer_prefix = str(tmp_path), 1, [], ""
+    agent = Agent(c, mpv=FakeMpv())
+    states = {"sensor.srv_cpu": {"state": "12", "attributes": {"cores": [10, 14, 11, 13]}},
+              "sensor.srv_ram": {"state": "72", "attributes": {"used_gb": 10.7, "total_gb": 15.5}},
+              "sensor.srv_download": {"state": "244"}, "sensor.srv_upload": {"state": "113"},
+              "sensor.srv_cpu_temperature": {"state": "42.0"},
+              "sensor.srv_load": {"state": "0.71", "attributes": {"load_5": 1.66, "load_15": 2.8}},
+              "sensor.srv_disk_used": {"state": "16.2", "attributes": {"mount": "/", "free_gb": 754.7, "total_gb": 940.9}},
+              "sensor.srv_disk_mnt_data_used": {"state": "30", "attributes": {"mount": "/mnt/data"}}}
+
+    class FakeHa:
+        async def entity_ids(self):
+            return list(states)
+
+        async def states(self, ids):
+            return {i: states.get(i) for i in ids}
+    agent.ha = FakeHa()
+    asyncio.run(agent.poll_ha())
+    pc = agent.servers[0]["pc"]
+    assert agent.pc is None and pc["temp"] == 42 and pc["load"] == [0.71, 1.66, 2.8] and pc["down"] == 244
+    assert [d["mount"] for d in pc["disks"]] == ["/", "/mnt/data"] and pc["disks"][0]["used"] == 16.2
+    import mvpi.agent as am
+    real = am.time.monotonic
+    base = real()
+    try:
+        seen = set()
+        for i in range(4):
+            am.time.monotonic = lambda i=i: base + i
+            seen.add(agent.idle_page())
+    finally:
+        am.time.monotonic = real
+    assert seen == {0, SERVER_PAGE}
+    data = asyncio.run(agent.panel_data())
+    data.page = SERVER_PAGE
+    page = render("idle", data, Fonts(), (1920, 480))
+    assert page.size == (1920, 480) and page.tobytes() != render("idle", PanelData(now=data.now), Fonts(), (1920, 480)).tobytes()
+    del states["sensor.srv_cpu"]                       # the host is off: its page goes, no crash if it was showing
+    asyncio.run(agent.poll_ha())
+    assert agent.servers[0]["pc"] is None and agent.idle_page() == 0
+    data = asyncio.run(agent.panel_data())
+    data.page = SERVER_PAGE
+    render("idle", data, Fonts(), (1920, 480))
+
+
 def test_gadget_idle_layout_draws_with_and_without_data():
     from datetime import datetime
     from mvpi.panel import Fonts, PanelData, render

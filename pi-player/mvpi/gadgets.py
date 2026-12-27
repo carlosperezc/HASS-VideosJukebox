@@ -424,6 +424,23 @@ def cpu_graph(p: Painter, hist: list, x, y, w, h) -> None:
     p.d.line(tot, fill=(255, 255, 255), width=3)
 
 
+def server_block(p: Painter, pc: dict, net: list, x, y, w, h) -> None:
+    """Under a Linux host's cores: CPU temperature, load averages, network with its graph."""
+    temp, load = pc.get("temp"), pc.get("load") or []
+    if temp is not None:
+        p.text((x, y), "Temperature", 22, TEXT, bold=True)
+        p.text((x + w, y), "%.0f °C" % temp, 22, RED if temp >= 85 else AMBER if temp >= 75 else GREEN,
+               bold=True, anchor="ra")
+    if load:                                          # above the number of cores: work is waiting
+        busy = load[0] / max(1, len(pc.get("cores") or []))
+        p.text((x, y + 32), "Load 1 / 5 / 15 min", 22, TEXT, bold=True)
+        p.text((x + w, y + 32), "  ".join("%.2f" % v for v in load), 22,
+               RED if busy >= 2 else AMBER if busy >= 1 else GREEN, bold=True, anchor="ra")
+    p.text((x, y + 68), "↓ " + fmt_rate(pc.get("down")), 22, GREEN)
+    p.text((x + w, y + 68), "↑ " + fmt_rate(pc.get("up")), 22, AMBER, anchor="ra")
+    net_graph(p, net, x, y + 100, w, h - 100)
+
+
 def pc_page(p: Painter, data, name: str, w: int, h: int) -> None:
     pc = data.pc or {}
     # --- CPU and its cores
@@ -446,6 +463,9 @@ def pc_page(p: Painter, data, name: str, w: int, h: int) -> None:
         p.text((cx, cy), "Core %d" % (i + 1), 19, col)
         p.text((cx + bw, cy), "%d%%" % round(c or 0), 19, col, anchor="ra")
         p.bar(cx, cy + 25, bw, 8, (c or 0) / 100, col, track=TRACK)
+    cy = int(top + per_col * rh) + 10
+    if (pc.get("temp") is not None or pc.get("load")) and h - cy > 200:     # a server with few cores: room left
+        server_block(p, pc, data.net, x, cy, cw, h - 20 - cy)
     # --- memory and the CPU graph
     x, mw = grid_in(1)
     ram_used, ram_total = pc.get("ram_used"), pc.get("ram_total")

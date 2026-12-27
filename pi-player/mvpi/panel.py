@@ -9,7 +9,7 @@ Three layouts:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import lru_cache
 
@@ -74,6 +74,7 @@ class Fonts:
 class PanelData:
     now: datetime = field(default_factory=datetime.now)
     pc: dict | None = None          # see ha.HomeAssistant.pc()
+    servers: list = field(default_factory=list)    # the other hosts: {name, pc, net, cpu_hist} (config "servers")
     video: dict | None = None       # the jukebox's meta for the playing item, + position
     music: dict | None = None       # Music Assistant on this Pi: title, artist, album, position, duration, cover
     toast: tuple | None = None     # (title, text[, level[, icon[, colour]]]): the notification on screen now
@@ -82,7 +83,8 @@ class PanelData:
     wx: dict | None = None          # weather details for the gadget layout (ha.weather_info)
     net: list = field(default_factory=list)   # recent (down, up) kB/s, oldest first
     cpu_hist: list = field(default_factory=list)   # recent (cpu %, (core %, ...)), oldest first
-    page: int = 0                   # idle layout: 0 clock/weather/network/PC, 1 PC details, 2 home lab
+    page: int = 0                   # idle layout: 0 clock/weather/network/PC, 1 PC details, 2 home lab,
+                                    # 3 NAS, 4 backups, SERVER_PAGE + i: servers[i]'s details
     homelab: dict | None = None     # lcd_notifier's summary: systems, problems, backups
     printer: dict | None = None     # the 3D printer while it prints (ha.printer_from_states)
     card: str = "weather"           # idle page 0, the card beside the clock: weather or agenda
@@ -439,6 +441,7 @@ def toast(p: Painter, data: PanelData, w):
 
 IDLE_BG = (6, 8, 12)
 PAGE_NAMES = {1: "pc", 2: "homelab", 3: "nas", 4: "backups"}   # idle page number -> its photo's name
+SERVER_PAGE = 5                                                # idle page of data.servers[0], the next ones follow
 
 
 # The full-width pages sit on one grid: GRID_N equal columns, GRID_GAP between them, GRID_M at the edges.
@@ -477,6 +480,7 @@ GLASS_CARDS = {
     "music": [MUSIC_CARD, MUSIC_SIDE],           # cover + what plays | clock + the tiles
     "video": [(12, -12)],                        # beside the video: one panel, the PC strip in it
     "pc": [grid(0), grid(1), grid(2), grid(3)],
+    "server": [grid(0), grid(1), grid(2), grid(3)],
     "homelab": [grid(0), grid(1, 2), grid(3)],
     "nas": [grid(0), grid(1, 2), grid(3)],
     "backups": [grid(0), grid(1, 2), grid(3)],
@@ -606,6 +610,13 @@ def render_idle(data: PanelData, fonts: Fonts, size=(1920, 462), pc_name="PC") -
     """Desktop-gadget style: analog clock and date | weather | network | PC; or the PC details page."""
     from . import gadgets as g
     w, h = size
+    if SERVER_PAGE <= data.page < SERVER_PAGE + len(data.servers) and data.servers[data.page - SERVER_PAGE]["pc"]:
+        s = data.servers[data.page - SERVER_PAGE]      # the PC details page, with this host's readings
+        bg = data.backgrounds or {}
+        p = Painter(page_background(data, size, "server" if bg.get("server") else "pc", "server"), fonts)
+        g.pc_page(p, replace(data, pc=s["pc"], net=s["net"], cpu_hist=s["cpu_hist"]), s["name"], w, h)
+        toast(p, data, w)
+        return p.img
     shown = (1 if data.page == 1 and data.pc else data.page if data.page in (2, 3, 4) and data.homelab else 0)
     if shown:
         img = page_background(data, size, PAGE_NAMES[shown])

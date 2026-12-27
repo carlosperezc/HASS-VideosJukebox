@@ -32,7 +32,8 @@ Built for a **Raspberry Pi 2** and a **1920x462 bar screen**:
   the alert's colour (info blue, ok green, warn orange, alarm red). lcd_notifier sends it what its
   `alerts.devices` / `printer.devices` name. `POST /notify {"title", "message", "ms", "level"}` shows one too.
 - **Idle pages** (turning every `idle_page_s`): clock / weather / network / PC; the PC details while the PC
-  is on; **Home lab** (display3's systems tiles and backups lines), **NAS** (pools, shares, disk
+  is on; the same page for each host under `servers:` (PC Monitor on Linux, with temperature, load and network
+  when it has few cores); **Home lab** (display3's systems tiles and backups lines), **NAS** (pools, shares, disk
   temperatures) and **Backups** (jobs, backup disks), all from lcd_notifier's retained `lcd/summary`,
   while it comes. While the 3D printer prints, its progress replaces weather and network.
   The main page (clock, weather, network, PC), the music and video layouts, PC details, Home lab, NAS and Backups pages can each have

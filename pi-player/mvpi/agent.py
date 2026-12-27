@@ -29,7 +29,7 @@ from mvpi import ha as hamod
 from mvpi.lcdbus import LcdBus
 from mvpi.mpv import Mpv, MpvError
 from mvpi import panel as panelmod
-from mvpi.panel import REMINDER_ICONS, WEATHER_ICONS, Fonts, PanelData, bgra, render
+from mvpi.panel import REMINDER_ICONS, SERVER_PAGE, WEATHER_ICONS, Fonts, PanelData, bgra, render
 
 log = logging.getLogger("mvpi")
 
@@ -148,6 +148,8 @@ class Config:
     idle_page_s: int = 20           # with nothing playing, alternate the clock/weather page and the PC page (0: no PC page)
     pc_prefix: str = "sensor.hackintosh_"
     pc_disks: list[str] = field(default_factory=lambda: ["c", "d", "f", "i", "j"])
+    # More hosts with PC Monitor: an idle page like the PC's for each, [{name, prefix, disks}]
+    servers: list[dict] = field(default_factory=list)
     font: str = ""
     font_bold: str = ""
     # lcd_notifier alerts (mvpi/lcdbus.py): this screen joins the LCD displays on MQTT. Empty host: off.
@@ -222,6 +224,11 @@ class Agent:
         self.notes: collections.deque = collections.deque(maxlen=12)   # recent notifications, newest last
         self.toast_until = 0.0
         self.pc: dict | None = None
+        # the other hosts (cfg.servers), each like self.pc / net / cpu_hist
+        self.servers = [{"name": s.get("name") or s["prefix"], "prefix": s["prefix"],
+                         "disks": [str(d) for d in s.get("disks") or []], "ids": {}, "pc": None,
+                         "net": collections.deque(maxlen=120), "cpu_hist": collections.deque(maxlen=120)}
+                        for s in cfg.servers or [] if s.get("prefix")]
         self.homelab: dict | None = None     # lcd_notifier's summary (+ "_at": when it came)
         self.news_list: list = []            # lcd_notifier's headlines, in their turn (set_news)
         self.news_idx = -1                   # the last one taken (next_news)
@@ -436,7 +443,9 @@ class Agent:
             m = self.current["meta"]
             video = {**m, "position": float(m.get("start") or 0) + await self.position()}
         toast = self.toast if time.monotonic() < self.toast_until else None
-        return PanelData(now=datetime.now(), pc=self.pc, video=video, music=self.music, toast=toast,
+        return PanelData(now=datetime.now(), pc=self.pc, servers=[
+                             {"name": s["name"], "pc": s["pc"], "net": list(s["net"]),
+                              "cpu_hist": list(s["cpu_hist"])} for s in self.servers], video=video, music=self.music, toast=toast,
                          weather=self.weather, wx=self.wx, net=list(self.net),
                          cpu_hist=list(self.cpu_hist), page=self.idle_page(), card=self.main_card(), homelab=self.fresh_homelab(), tile=self.music_tile(),
                          printer=self.printer, backgrounds=self.cfg.backgrounds or {},
@@ -549,9 +558,12 @@ class Agent:
 
     def idle_page(self) -> int:
         """Idle layouts in turn, idle_page_s seconds each: 0 clock / weather (or the 3D print) / network / PC,
-        1 the PC page while the PC is on, 2 the home lab (lcd_notifier's summary) while it comes."""
+        1 the PC page while the PC is on, SERVER_PAGE + i the server i's while its sensors come,
+        2 the home lab (lcd_notifier's summary) while it comes."""
         lab = self.fresh_homelab() or {}
-        pages = [0] + ([1] if self.pc else []) + ([2] if lab else []) + ([3] if lab.get("pools") else []) + (
+        pages = [0] + ([1] if self.pc else []) + [
+            SERVER_PAGE + i for i, s in enumerate(self.servers) if s["pc"]] + (
+            [2] if lab else []) + ([3] if lab.get("pools") else []) + (
             [4] if lab.get("jobs") or lab.get("bkdisks") else [])
         if self.cfg.idle_page_s <= 0:
             return 0
@@ -595,6 +607,7 @@ class Agent:
             data.toast, id(data.news) if data.news else None, id(data.news_slide) if data.news_slide else None,
             data.weather, repr(data.wx),
             self.mode == "idle" and (tuple(data.net[-2:]), data.page, data.card),
+            self.mode == "idle" and data.page >= SERVER_PAGE and repr(data.servers[data.page - SERVER_PAGE]["pc"]),
             repr(data.printer), self.mode == "music" and data.tile, repr([(n["title"], n["at"]) for n in data.notes]), repr(data.homelab and {k: v for k, v in data.homelab.items() if k not in ("_at", "time")}))
         if key == self._shown:
             return
@@ -1095,10 +1108,16 @@ class Agent:
         if not self.ha:
             return
         disks = self.cfg.pc_disks
-        if disks and len(self._disk_ids) < len(disks) and time.monotonic() - self._disk_ids_at > 600:
+        missing = len(self._disk_ids) < len(disks) or any(len(s["ids"]) < len(s["disks"]) for s in self.servers)
+        if missing and time.monotonic() - self._disk_ids_at > 600:
             self._disk_ids_at = time.monotonic()        # find the disks' real entity names (10 min apart)
-            self._disk_ids = hamod.pc_disk_ids(await self.ha.entity_ids(), self.cfg.pc_prefix, disks)
+            all_ids = await self.ha.entity_ids()
+            self._disk_ids = hamod.pc_disk_ids(all_ids, self.cfg.pc_prefix, disks)
+            for s in self.servers:
+                s["ids"] = hamod.pc_disk_ids(all_ids, s["prefix"], s["disks"])
         ids = hamod.pc_entities(self.cfg.pc_prefix, disks, self._disk_ids)
+        for s in self.servers:
+            ids += hamod.pc_entities(s["prefix"], s["disks"], s["ids"]) + hamod.server_entities(s["prefix"])
         ids += [e for e in (self.cfg.weather,) if e] + ["sun.sun"]     # the music player: music_loop
         pp = self.cfg.printer_prefix
         if pp:
@@ -1111,6 +1130,10 @@ class Agent:
         self.pc = hamod.pc_from_states(st, self.cfg.pc_prefix, disks, self._disk_ids)
         self.net.append((self.pc.get("down"), self.pc.get("up")) if self.pc else (None, None))
         self.cpu_hist.append((self.pc.get("cpu"), tuple(self.pc.get("cores") or ())) if self.pc else (None, ()))
+        for s in self.servers:
+            pc = s["pc"] = hamod.pc_from_states(st, s["prefix"], s["disks"], s["ids"])
+            s["net"].append((pc.get("down"), pc.get("up")) if pc else (None, None))
+            s["cpu_hist"].append((pc.get("cpu"), tuple(pc.get("cores") or ())) if pc else (None, ()))
         self.weather = hamod.weather_text(st.get(self.cfg.weather)) if self.cfg.weather else ""
         if self.cfg.weather and time.monotonic() - self._fc_at > 1800:
             self._fc_at = time.monotonic()           # today's high / low / rain chance, every 30 min
