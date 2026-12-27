@@ -1,0 +1,4 @@
+# The forge icon set: whole-key pictures (288 x 288), scaled to the deck's 120 px keys.
+# cover: where the album cover goes inside cover_frame.png, as fractions of the picture (left, top, right, bottom)
+cover: [0.145, 0.152, 0.862, 0.866]
+cover_radius: 0.04

@@ -1,10 +1,11 @@
 """Draw the Stream Deck + screens as a PNG (keys, touch strip, dials), with made-up data.
 
-python pi-player/tools/deck_preview.py [out.png]
+python pi-player/tools/deck_preview.py [out.png] [icon set: forge (default) | none]
 """
 import asyncio
 import io
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -16,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from mvdeck import ui                              # noqa: E402
 from mvdeck.controller import Config, Controller   # noqa: E402
+from mvdeck.iconset import IconSet                 # noqa: E402
 from mvpi.panel import Fonts, TEXT, GREY           # noqa: E402
 from test_deck import FakeMA, FakeSurface          # noqa: E402
 
@@ -132,6 +134,18 @@ async def shots():
         c.draw()
         out.append(device(surf, fonts, caption, PC_DIALS))
 
+    from test_deck import VIDEO, sound_env               # the Sound page
+    with tempfile.TemporaryDirectory() as tmp:
+        _, surf, c, _ = sound_env(Path(tmp), VIDEO)
+        await c.refresh()
+        c.page = "Sound"
+        await c.eq.press(2)
+        await c.eq._sender
+        c.dial_turn(3, 0)
+        c.draw()
+        out.append(device(surf, fonts, "Sound page: the videos' equalizer",
+                          ["volume", "bass", "mid", "treble"]))
+
     from mvdeck.pcpage import HaPage                     # a Home Assistant page (deck.pages)
     ha = FakeHA(True)
     ha.st.update({"light.salon": {"state": "on"}, "light.cuisine": {"state": "off"}, "light.chambre": {"state": "on"},
@@ -161,5 +175,6 @@ async def shots():
 
 if __name__ == "__main__":
     dest = sys.argv[1] if len(sys.argv) > 1 else str(ROOT.parent / "docs" / "images" / "deck-preview.png")
+    ui.use_icons(IconSet.load(sys.argv[2] if len(sys.argv) > 2 else "forge"))
     asyncio.run(shots()).save(dest)
     print(dest)

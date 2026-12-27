@@ -32,7 +32,8 @@ Built for a **Raspberry Pi 2** and a **1920x462 bar screen**:
   the alert's colour (info blue, ok green, warn orange, alarm red). lcd_notifier sends it what its
   `alerts.devices` / `printer.devices` name. `POST /notify {"title", "message", "ms", "level"}` shows one too.
 - **Idle pages** (turning every `idle_page_s`): clock / weather / network / PC; the PC details while the PC
-  is on; **Home lab** (display3's systems tiles and backups lines), **NAS** (pools, shares, disk
+  is on; the same page for each host under `servers:` (PC Monitor on Linux, with temperature, load and network
+  when it has few cores); **Home lab** (display3's systems tiles and backups lines), **NAS** (pools, shares, disk
   temperatures) and **Backups** (jobs, backup disks), all from lcd_notifier's retained `lcd/summary`,
   while it comes. While the 3D printer prints, its progress replaces weather and network.
   The main page (clock, weather, network, PC), the music and video layouts, PC details, Home lab, NAS and Backups pages can each have
@@ -40,8 +41,9 @@ Built for a **Raspberry Pi 2** and a **1920x462 bar screen**:
   the config: one path per page, plus `dim`, `blur` and `glass`). It is scaled to cover the page,
   softened and darkened, and each section of the page sits on a frosted glass panel over it. Replace the file to change it; a missing file leaves the plain colour. While a video plays, the video photo spans the whole screen and the video sits in a
   rounded frame cut from it, like the panel beside it (`video_bezel`, on by default).
-- **Music column.** While music plays, the right column turns every `tile_s` (15 s) through notes + PC,
-  weather, NAS, shares and backups.
+- **Music page.** What plays takes 60% of the screen (`MUSIC_CARD` in `panel.py`), the clock card the rest: time,
+  date and the weather in short, over a tile that changes every `tile_s` (15 s): the news and the agenda in turn,
+  or without them notes + PC, weather, NAS, shares and backups.
 - **Music.** squeezelite makes the Pi a Music Assistant player on the USB audio adapter. A video pauses
   the music; music started from Music Assistant pauses the video (shown as paused in HA).
 
@@ -153,8 +155,8 @@ No Companion, no PC: `mvdeck.service` talks to Music Assistant directly (its HTT
 |---|---|---|
 | Keys, top row | | cover (play/pause), previous, play/pause, next |
 | Keys, bottom row | | speaker (opens the speakers page), shuffle, repeat (off/all/one), like |
-| Dial 1 | volume (the bar's, or the PC's) | switch between the bar's and the PC's volume (with a PC page; back to the bar after 30 s untouched); **hold** 1 s: mute |
-| Dial 2 | seek (5 s a step, applied when you stop) | **next page** (on every page) |
+| Dial 1 | volume (the bar's, or the PC's) | switch between the bar's and the PC's volume (with a PC page; back to the bar after 30 s untouched); **hold** 1 s: mute (the video's sound while one plays) |
+| Dial 2 | seek (5 s a step, applied when you stop) | **next page** (on every page); **hold** 1 s: the Sound page, and back to music |
 | Dial 3 | scroll the queue | jump to that track |
 | Dial 4 | scroll the playlists | play it; **hold** 1 s: add the current track to it |
 | Touch strip | | tap above dials 1-2: play/pause; above 3/4: same as pushing that dial; long press above 4: add |
@@ -172,6 +174,8 @@ The pages go music → PC (`deck.pc`) → your Home Assistant pages (`deck.pages
 PC and Home Assistant pages turning dial 4 goes through the pages. The strip shows the page's name
 and number.
 
+The strip's last line says what pushing and holding each dial does on the page shown.
+
 Home Assistant pages: up to 8 keys each, with the same key settings as the PC page below.
 
 ```yaml
@@ -183,6 +187,19 @@ deck:
         - {label: Film, entity: scene.film}                # scene/script: turn_on
         - {label: Garage, entity: cover.garage, service: cover.toggle}
 ```
+
+### The Sound page
+
+**Hold dial 2** (about 1 s) on any page to open it, and again to go back to the music page.
+
+The equalizer of the **videos** (music from Music Assistant does not go through it). It is a filter in mpv
+(`mvpi/eq.py`), after the jukebox's loudness correction, and changes while the video plays.
+
+- **Keys:** six presets (`deck.eq.presets`), EQ on/off to compare, back to the music page.
+- **Dial 1:** the volume, as on the music page. **Dials 2, 3, 4:** bass, mid, treble, ±10 dB; hold dial 3 or 4 for 0 dB.
+- A boosted band lowers the whole level by as much, so it does not distort: turn the volume up if needed.
+- The settings are kept in `~/.local/state/mvpi/eq.json` of the agent's user. `deck.eq: false` removes the page.
+- Icon set pictures: `eq_<preset>` (`eq_bass`), `eq_on`, `eq_off`; without them the name is drawn in the frame.
 
 ### The PC page
 
@@ -197,5 +214,23 @@ The PC page, set in `deck.pc`, replaces what the Stream Deck did on the PC with 
 - **Strip:** the PC's cover, song, progress and volume. Tap above dial 1 = previous, 2-3 = play/pause,
   4 = next. **Dial 1:** the PC's volume (push: mute).
 - `image: /etc/mvpi/icons/x.png` on a key shows a picture instead of the label.
+
+### Icon sets
+
+`deck.icons: forge` (the default) draws the keys with the pictures in `mvdeck/icons/forge/`; another
+folder there, or a path, is another set; `""` keeps the drawn icons. A set's files are named by what
+they are for:
+
+| File | Key |
+|---|---|
+| `media_play`, `media_pause`, `media_next`, `media_previous`, `media_stop`, `media_shuffle`, `media_repeat` | music page |
+| `cover_frame` | the album cover is drawn inside it (its place: `cover:` in the set's `set.yaml`) |
+| `app_<name>`, `pc_<name>` | PC launchers and actions (`app_claude`, `pc_screenshot`) |
+| `light_<name>_on` / `_off`, `switch_<name>_on` / `_off` | switches: one picture per state |
+
+A Home Assistant key finds its picture by its label (`Écrans` → `switch_ecrans_on`/`_off`, `VS Code`
+→ `app_vs_code`) or by `icon:`; the kind in front is optional. A switch with a single picture is
+darker while off; an unavailable key is greyed. Keys without a picture in the set are drawn as before.
+A new set: copy the folder, keep the names. Preview: `python pi-player/tools/deck_preview.py out.png forge`.
 
 Preview without the hardware: `python pi-player/tools/deck_preview.py` → `docs/images/deck-preview.png`.

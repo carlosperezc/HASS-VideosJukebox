@@ -25,16 +25,18 @@ import yaml
 from aiohttp import web
 from PIL import Image, ImageDraw, ImageFilter
 
+from mvpi import eq as eqlib
 from mvpi import ha as hamod
 from mvpi.lcdbus import LcdBus
 from mvpi.mpv import Mpv, MpvError
 from mvpi import panel as panelmod
-from mvpi.panel import WEATHER_ICONS, Fonts, PanelData, bgra, render
+from mvpi.panel import REMINDER_ICONS, SERVER_PAGE, WEATHER_ICONS, Fonts, PanelData, bgra, render
 
 log = logging.getLogger("mvpi")
 
 PANEL, CAPTION, ICON = 0, 1, 2   # mpv overlay ids (higher ids are drawn on top)
 TITLE = (11, 12, 13)              # now playing lines (panel.title_lines), sliding in and out (overlay ids)
+NEWS_LINES = (14, 15, 16, 17, 18, 19)   # a headline's lines (panel.news_lines), sliding the same way
 TITLE_FPS, TITLE_IN_S, TITLE_OUT_S = 30, 1.6, 1.6
 TITLE_LAG_S = 0.5                 # each line follows the one above by this much, in and out
 TITLE_GONE_S = {"video": 1.0, "music": 0.0}   # all gone this long before the video / song ends
@@ -133,6 +135,7 @@ class Config:
     start_volume: int = 50          # the video volume (mpv, 0-100) when none was kept yet
     volume_file: str = "~/.local/state/mvpi/volume"   # the last volume set, kept across mpv and Pi restarts
                                     # ("": always start at start_volume)
+    eq_file: str = "~/.local/state/mvpi/eq.json"      # the equalizer (mvpi/eq.py), kept the same way ("": flat at start)
     shm_dir: str = "/run/mvpi"       # not /dev/shm: logind empties that when the user's last SSH session ends
     ha_url: str = "http://homeassistant.local:8123"
     ha_poll_s: float = 5
@@ -147,6 +150,8 @@ class Config:
     idle_page_s: int = 20           # with nothing playing, alternate the clock/weather page and the PC page (0: no PC page)
     pc_prefix: str = "sensor.hackintosh_"
     pc_disks: list[str] = field(default_factory=lambda: ["c", "d", "f", "i", "j"])
+    # More hosts with PC Monitor: an idle page like the PC's for each, [{name, prefix, disks}]
+    servers: list[dict] = field(default_factory=list)
     font: str = ""
     font_bold: str = ""
     # lcd_notifier alerts (mvpi/lcdbus.py): this screen joins the LCD displays on MQTT. Empty host: off.
@@ -159,6 +164,13 @@ class Config:
     mqtt_topic: str = ""                 # default lcd/<id>
     mqtt_group: str = "lcd/global"       # the displays' group topic: its alerts show here too
     mqtt_summary: str = "lcd/summary"    # lcd_notifier's summary.topic: the "Home lab" idle page ("": none)
+    # lcd_notifier's news (retained list on <prefix>list, its news.bar_topic; "": none). Video: each bumper
+    # slides the next headline in where the title lines go, kept news_carry_s into the next video. Music: the
+    # tile under the clock alternates news and agenda. Idle: a card over the main card every news_idle_every s.
+    mqtt_news: str = "lcd/news/"
+    news_carry_s: float = 10
+    news_idle_every: float = 120
+    news_idle_s: float = 20
     # The video as a Home Assistant media player (mvpi/hamedia.py, needs HACS mqtt_media_player). "": off
     ha_media: str = "Bar screen video"
     ha_discovery: str = "homeassistant"
@@ -208,13 +220,27 @@ class Agent:
         self._fc_at = -1e9
         self._disk_ids_at = -1e9
         self.clients: set[web.WebSocketResponse] = set()
+        self.eq = eqlib.load(self._eq_path())
+        self._eq_made: dict | None = None    # the settings mpv's filter was made with (None: no filter yet)
         self.current: dict | None = None     # {"id", "meta", "entry"} of the stream on screen
         self.paused = False
-        self.toast: tuple[str, str, str, str] | None = None   # title, text, level, icon
+        self.toast: tuple[str, ...] | None = None   # title, text, level, icon[, colour]
         self.notes: collections.deque = collections.deque(maxlen=12)   # recent notifications, newest last
         self.toast_until = 0.0
         self.pc: dict | None = None
+        # the other hosts (cfg.servers), each like self.pc / net / cpu_hist
+        self.servers = [{"name": s.get("name") or s["prefix"], "prefix": s["prefix"],
+                         "disks": [str(d) for d in s.get("disks") or []], "ids": {}, "pc": None,
+                         "net": collections.deque(maxlen=120), "cpu_hist": collections.deque(maxlen=120)}
+                        for s in cfg.servers or [] if s.get("prefix")]
         self.homelab: dict | None = None     # lcd_notifier's summary (+ "_at": when it came)
+        self.news_list: list = []            # lcd_notifier's headlines, in their turn (set_news)
+        self.news_idx = -1                   # the last one taken (next_news)
+        self.news: dict | None = None        # idle: the headline card on screen ...
+        self.news_until = 0.0                # ... until then (monotonic)
+        self.news_next_at = 0.0              # idle: when the next card comes
+        self._nv: dict = {}                  # video: {"bumper": id of the bumper, "item", "until"} (video_news)
+        self._nm: dict = {}                  # music: {"turn", "item", "until"} (music_news)
         self.printer: dict | None = None     # ha.printer_from_states while printing
         self.music: dict | None = None
         self._ma = None                    # Music Assistant (mvdeck.ma), for the music page's up next
@@ -267,6 +293,7 @@ class Agent:
         if not body.get("seek"):
             await self.pause_music()
         await self.mpv.set("pause", False)
+        await self._eq_filter()                     # the new file starts with the current equalizer
         res = await self.mpv.command("loadfile", body["url"], "replace", timeout=10)
         entry = res.get("playlist_entry_id") if isinstance(res, dict) else None
         self.current = {"id": body.get("id"), "meta": body.get("meta") or {}, "entry": entry}
@@ -313,14 +340,17 @@ class Agent:
         pos = await self.mpv.get("time-pos", 0.0)
         return float(pos or 0.0)
 
-    def notify(self, title: str, message: str, ms: int, level: str = "info", icon: str = "") -> None:
-        self.toast = (title, message, level, icon)
+    def notify(self, title: str, message: str, ms: int, level: str = "info", icon: str = "",
+               color: str = "") -> None:
+        self.toast = (title, message, level, icon) + ((color,) if color else ())
+        self.toast_until = time.monotonic() + max(1.0, ms / 1000)
+        if icon in REMINDER_ICONS:                   # they come back by themselves: not in the recent list
+            return
         note = {"title": title, "text": message, "level": level, "icon": icon, "at": time.time()}
         if icon in WEATHER_ICONS:                    # the weather comes every few minutes: keep only the latest
             for n in [n for n in self.notes if n["icon"] in WEATHER_ICONS]:
                 self.notes.remove(n)
         self.notes.append(note)
-        self.toast_until = time.monotonic() + max(1.0, ms / 1000)
 
     # ------------------------------------------------------------------ mpv events
 
@@ -337,6 +367,8 @@ class Agent:
             # not awaited here: this runs inside mpv's reader, which must stay free to deliver the
             # answer to the position request (awaiting it here waited 5 s for a timeout every time)
             self._started_task = asyncio.create_task(self._send_started())
+            if self.eq != self._eq_made:            # a seek put back the gains the filter was made with
+                self._eq_task = asyncio.create_task(self._eq_again())
         elif ev == "end-file" and cur:
             entry = msg.get("playlist_entry_id")
             if entry is not None and cur.get("entry") is not None and entry != cur["entry"]:
@@ -356,6 +388,8 @@ class Agent:
             self._shown = None                      # overlays are gone with the old mpv
             with contextlib.suppress(MpvError):     # a new mpv starts at 100: back to the last volume
                 await self.mpv.set("volume", self.saved_volume())
+            self._eq_made = None
+            await self._eq_filter()
             await self.set_mode(self.mode, force=True)
         elif ev == "mpv-stopped" and cur and not msg.get("planned"):
             await self.send("error", reason="mpv stopped")
@@ -418,12 +452,16 @@ class Agent:
             m = self.current["meta"]
             video = {**m, "position": float(m.get("start") or 0) + await self.position()}
         toast = self.toast if time.monotonic() < self.toast_until else None
-        return PanelData(now=datetime.now(), pc=self.pc, video=video, music=self.music, toast=toast,
+        return PanelData(now=datetime.now(), pc=self.pc, servers=[
+                             {"name": s["name"], "pc": s["pc"], "net": list(s["net"]),
+                              "cpu_hist": list(s["cpu_hist"])} for s in self.servers], video=video, music=self.music, toast=toast,
                          weather=self.weather, wx=self.wx, net=list(self.net),
-                         cpu_hist=list(self.cpu_hist), page=self.idle_page(), homelab=self.fresh_homelab(), tile=self.music_tile(),
+                         cpu_hist=list(self.cpu_hist), page=self.idle_page(), card=self.main_card(), homelab=self.fresh_homelab(), tile=self.music_tile(),
                          printer=self.printer, backgrounds=self.cfg.backgrounds or {},
                          span=(self.cfg.width, self.cfg.video_width), title_layer=self.cfg.title_slide,
-                         notes=[n for n in self.notes if time.time() - n["at"] < 3600][::-1])
+                         notes=[n for n in self.notes if time.time() - n["at"] < 3600][::-1],
+                         news=None if toast else self.news_now(),
+                         news_slide=self.video_news() if self.mode == "video" else self.music_news())
 
     def fresh_homelab(self) -> dict | None:
         """lcd_notifier's summary, unless it stopped coming (it is re-sent at least every 5 min)."""
@@ -434,20 +472,133 @@ class Agent:
     def set_homelab(self, body: dict) -> None:
         self.homelab = {**body, "_at": time.monotonic()}
 
+    def set_news(self, topic: str, payload: bytes) -> None:
+        """lcd_notifier's headlines (news.py, retained on <mqtt_news>list): {"items": [...] in their turn,
+        "logos": {feed: PNG in base64}}. Each item gets its feed's logo; the turn goes on where it was."""
+        if not topic.endswith("/list"):
+            return
+        try:
+            body = json.loads(payload or b"null")
+        except ValueError:
+            log.warning("bad news list")
+            return
+        if not isinstance(body, dict):
+            return
+        logos = body.get("logos") or {}
+        items = [dict(it, logo=logos.get(it.get("feed"), "")) for it in body.get("items") or []
+                 if isinstance(it, dict) and it.get("title")]
+        self.news_list = items
+        if items:
+            self.news_idx %= len(items)
+        log.info("news: %d headlines", len(items))
+
+    def next_news(self) -> dict | None:
+        if not self.news_list:
+            return None
+        self.news_idx = (self.news_idx + 1) % len(self.news_list)
+        return self.news_list[self.news_idx]
+
+    def news_now(self) -> dict | None:
+        """Idle pages: a headline card every news_idle_every s, news_idle_s s long."""
+        if self.mode != "idle" or not self.news_list or self.cfg.news_idle_every <= 0:
+            return None
+        now = time.monotonic()
+        if now >= self.news_next_at:
+            self.news = self.next_news()
+            self.news_until = now + self.cfg.news_idle_s
+            self.news_next_at = now + self.cfg.news_idle_every
+        return self.news if now < self.news_until else None
+
+    def video_news(self) -> dict | None:
+        """Video: the headline of the bumper playing, and of the news_carry_s first seconds after it."""
+        if self.mode != "video" or not self.news_list:
+            self._nv = {}
+            return None
+        m = (self.current or {}).get("meta") or {}
+        now = time.monotonic()
+        if self.current and m.get("kind") == "bumper":
+            if self._nv.get("bumper") != id(self.current):     # a new bumper: the next headline
+                self._nv = {"bumper": id(self.current), "item": self.next_news(), "until": None}
+            return self._nv["item"]
+        if self._nv.get("item") is None:
+            return None
+        if self._nv["until"] is None:                          # the bumper is over: the carry starts
+            self._nv["until"] = now + self.cfg.news_carry_s
+        if now < self._nv["until"]:
+            return self._nv["item"]
+        self._nv = {}
+        return None
+
+    def music_news(self) -> dict | None:
+        """Music: the headline of the news tile while it is on (one per turn of the tile)."""
+        if self.mode != "music" or self.music_tile() != "news":
+            return None
+        turn = int(time.monotonic() // self.cfg.tile_s)
+        if self._nm.get("turn") != turn:
+            self._nm = {"turn": turn, "item": self.next_news(), "until": (turn + 1) * self.cfg.tile_s}
+        return self._nm["item"]
+
+    def _news_source(self) -> tuple | None:
+        """The headline whose lines slide now (news_loop): title_loop's (mode, key, meta, x, left)."""
+        if not self.mpv.ready.is_set() or (self.toast and time.monotonic() < self.toast_until
+                                             and self.mode == "music"):
+            return None
+        if self.mode == "video":
+            item = self.video_news()
+            if item is not None:
+                return "video", ("news", id(item), self._nv.get("bumper")), {"_news": item}, \
+                    self.cfg.video_width, None
+        elif self.mode == "music":
+            item = self.music_news()
+            if item is not None:
+                return "music", ("news", id(item), self._nm["turn"]), {"_news": item}, 0, None
+        return None
+
+    async def _news_left(self, mode: str) -> float | None:
+        """Seconds before a sliding headline must be gone."""
+        now = time.monotonic()
+        if mode == "music":
+            return self._nm.get("until", now) - now
+        if self._nv.get("until") is not None:
+            return self._nv["until"] - now
+        m = (self.current or {}).get("meta") or {}           # still in the bumper: its end + the carry
+        left = await self._seconds_left("video", m) if m else None
+        return None if left is None else left + self.cfg.news_carry_s
+
     def idle_page(self) -> int:
         """Idle layouts in turn, idle_page_s seconds each: 0 clock / weather (or the 3D print) / network / PC,
-        1 the PC page while the PC is on, 2 the home lab (lcd_notifier's summary) while it comes."""
+        1 the PC page while the PC is on, SERVER_PAGE + i the server i's while its sensors come,
+        2 the home lab (lcd_notifier's summary) while it comes."""
         lab = self.fresh_homelab() or {}
-        pages = [0] + ([1] if self.pc else []) + ([2] if lab else []) + ([3] if lab.get("pools") else []) + (
+        pages = [0] + ([1] if self.pc else []) + [
+            SERVER_PAGE + i for i, s in enumerate(self.servers) if s["pc"]] + (
+            [2] if lab else []) + ([3] if lab.get("pools") else []) + (
             [4] if lab.get("jobs") or lab.get("bkdisks") else [])
         if self.cfg.idle_page_s <= 0:
             return 0
         return pages[int(time.monotonic() // self.cfg.idle_page_s) % len(pages)]
 
+    def main_card(self) -> str:
+        """The card beside the clock on idle page 0: the weather, then the agenda for the second half of the
+        page's turn (idle_page_s: 0, the page never turns: every tile_s)."""
+        from mvpi import gadgets
+        if not gadgets.agenda_left(self.fresh_homelab(), datetime.now()):
+            return "weather"
+        turn = self.cfg.idle_page_s / 2 if self.cfg.idle_page_s > 0 else self.cfg.tile_s
+        if turn <= 0:
+            return "weather"
+        return "agenda" if int(time.monotonic() // turn) % 2 else "weather"
+
     def music_tile(self) -> str:
         """What the music layout shows under the clock, in turn, tile_s seconds each."""
+        from mvpi import gadgets
         lab = self.fresh_homelab() or {}
-        tiles = ["notes"] + (["weather"] if self.wx else []) + (["nas"] if lab.get("pools") else []) + (
+        playing = (["news"] if self.news_list else []) + (
+            ["agenda"] if gadgets.agenda_left(lab, datetime.now()) else [])
+        if playing and self.cfg.tile_s > 0:     # music playing: only the news and the agenda, in turn
+            return playing[int(time.monotonic() // self.cfg.tile_s) % len(playing)]
+        tiles = ["notes"] + (["weather"] if self.wx else []) + (
+            ["agenda"] if gadgets.agenda_left(lab, datetime.now()) else []) + (["nas"] if lab.get("pools") else []) + (
             ["shares"] if lab.get("shares") else []) + (["backups"] if lab.get("jobs") or lab.get("bkdisks") else [])
         if self.cfg.tile_s <= 0:
             return "notes"
@@ -462,7 +613,10 @@ class Agent:
             k: v for k, v in data.video.items() if k != "position"}),
             int((data.video or {}).get("position") or 0), repr(data.music and {
                 k: (int(v) if k == "position" and v else v) for k, v in data.music.items() if k not in ("cover", "_at")}),
-            data.toast, data.weather, repr(data.wx), self.mode == "idle" and (tuple(data.net[-2:]), data.page),
+            data.toast, id(data.news) if data.news else None, id(data.news_slide) if data.news_slide else None,
+            data.weather, repr(data.wx),
+            self.mode == "idle" and (tuple(data.net[-2:]), data.page, data.card),
+            self.mode == "idle" and data.page >= SERVER_PAGE and repr(data.servers[data.page - SERVER_PAGE]["pc"]),
             repr(data.printer), self.mode == "music" and data.tile, repr([(n["title"], n["at"]) for n in data.notes]), repr(data.homelab and {k: v for k, v in data.homelab.items() if k not in ("_at", "time")}))
         if key == self._shown:
             return
@@ -632,6 +786,50 @@ class Agent:
         except OSError as err:
             log.warning("Cannot keep the volume in %s: %s", path, err)
 
+    # ------------------------------------------------------------------ equalizer (mvpi/eq.py)
+
+    def _eq_path(self) -> Path | None:
+        return Path(os.path.expanduser(self.cfg.eq_file)) if self.cfg.eq_file else None
+
+    async def _eq_filter(self) -> None:
+        """Make mpv's filter with the current settings, unless it was. Without it videos play unchanged."""
+        if self.eq == self._eq_made:
+            return
+        want = dict(self.eq)
+        try:
+            await self.mpv.command("af", "add", eqlib.graph(want))
+            self._eq_made = want
+        except (MpvError, asyncio.TimeoutError) as err:
+            log.warning("No equalizer: mpv refused the filter (%s)", err)
+
+    async def _eq_live(self) -> None:
+        """Change the filter while it plays, without a gap."""
+        for cmd in eqlib.commands(self.eq):
+            await self.mpv.command(*cmd)
+
+    async def _eq_again(self) -> None:
+        try:
+            await self._eq_live()
+        except (MpvError, asyncio.TimeoutError) as err:
+            log.warning("Equalizer not set again after a seek: %s", err)
+
+    async def set_eq(self, new: dict) -> None:
+        """Set the videos' equalizer and keep it (Stream Deck, Sound page)."""
+        self.eq = eqlib.clean(new, self.eq)
+        if self.current and self._eq_made:
+            try:
+                await self._eq_live()
+            except MpvError as err:                 # still loading: set when it starts (playback-restart)
+                log.debug("Equalizer not changed live: %s", err)
+        else:
+            await self._eq_filter()                 # nothing plays: there is no running filter to change
+            if not self._eq_made:
+                raise MpvError("no equalizer")
+        try:
+            eqlib.save(self._eq_path(), self.eq)
+        except OSError as err:
+            log.warning("Cannot keep the equalizer in %s: %s", self.cfg.eq_file, err)
+
     def _audio_device(self) -> str:
         for a in self.cfg.mpv_args:
             if a.startswith("--audio-device="):
@@ -787,6 +985,8 @@ class Agent:
 
     def _now_playing(self) -> tuple | None:
         """(mode, key, meta, panel x, seconds left or None) of what the title lines show now."""
+        if self.mode == "video" and self.video_news() is not None:
+            return None                                  # the headline's lines are where the titles go
         if self.mode == "video" and self.current:
             m = self.current["meta"]
             return "video", (id(self.current), m.get("artist"), m.get("title"), m.get("year")), m, \
@@ -808,10 +1008,12 @@ class Agent:
                 pos += time.monotonic() - float(m.get("_at") or time.monotonic())
         return dur - pos if pos > 0 else None
 
-    async def title_loop(self) -> None:
+    async def title_loop(self, source=None, ids: tuple = TITLE) -> None:
         """The now-playing lines (video: artist, title; music: title, artist, album) as their own layers:
         drawn once per video or song, then only moved, sliding in one after the other from the left edge
-        of their column at the start and back out in the same order before the end."""
+        of their column at the start and back out in the same order before the end. With source=
+        self._news_source and ids=NEWS_LINES: a headline's lines (panel.news_lines), the same way."""
+        source = source or self._now_playing
         key, lines = None, []        # lines: [oid, path, (x, y, w, h), rows, lag, shown, width]
         t_in, t_out, checked = 0.0, None, 0.0
 
@@ -830,7 +1032,7 @@ class Agent:
             await asyncio.sleep(1 / TITLE_FPS if moving else 0.2)
             try:
                 now = time.monotonic()
-                np = self._now_playing() if self.cfg.title_slide and self.mpv.ready.is_set() else None
+                np = source() if self.cfg.title_slide and self.mpv.ready.is_set() else None
                 if np is None:
                     await hide_all()
                     key, lines = None, []
@@ -841,8 +1043,12 @@ class Agent:
                     await hide_all()
                     key, lines, t_out = k, [], None
                     pw = self.cfg.width - px if mode == "video" else self.cfg.width
-                    specs = panelmod.title_lines(mode, m, (pw, self.cfg.height))
-                    for n, (oid, spec) in enumerate(zip(TITLE, specs)):
+                    if m.get("_news"):
+                        specs = await asyncio.to_thread(panelmod.news_lines, m["_news"], mode,
+                                                        (pw, self.cfg.height), self.fonts)
+                    else:
+                        specs = panelmod.title_lines(mode, m, (pw, self.cfg.height), self.fonts)
+                    for n, (oid, spec) in enumerate(zip(ids, specs)):
                         img, pad = await asyncio.to_thread(panelmod.title_line_image, spec, self.fonts)
                         bw, rows = img.size
                         strip = Image.new("RGBA", (2 * bw, rows), (0, 0, 0, 0))   # [text | empty]: the
@@ -859,8 +1065,8 @@ class Agent:
                     span_out = TITLE_OUT_S + TITLE_LAG_S * max(0, len(lines) - 1)
                 if now - checked > 0.5:              # when it ends (follows pauses and seeks)
                     checked = now
-                    left = await self._seconds_left(mode, m)
-                    lead = span_out + TITLE_GONE_S[mode]
+                    left = await (self._news_left(mode) if m.get("_news") else self._seconds_left(mode, m))
+                    lead = span_out + (0 if m.get("_news") else TITLE_GONE_S[mode])
                     if t_out is None and left is not None and left <= lead:
                         t_out = now
                     elif t_out is not None and left is not None and left > lead + 2:
@@ -955,10 +1161,16 @@ class Agent:
         if not self.ha:
             return
         disks = self.cfg.pc_disks
-        if disks and len(self._disk_ids) < len(disks) and time.monotonic() - self._disk_ids_at > 600:
+        missing = len(self._disk_ids) < len(disks) or any(len(s["ids"]) < len(s["disks"]) for s in self.servers)
+        if missing and time.monotonic() - self._disk_ids_at > 600:
             self._disk_ids_at = time.monotonic()        # find the disks' real entity names (10 min apart)
-            self._disk_ids = hamod.pc_disk_ids(await self.ha.entity_ids(), self.cfg.pc_prefix, disks)
+            all_ids = await self.ha.entity_ids()
+            self._disk_ids = hamod.pc_disk_ids(all_ids, self.cfg.pc_prefix, disks)
+            for s in self.servers:
+                s["ids"] = hamod.pc_disk_ids(all_ids, s["prefix"], s["disks"])
         ids = hamod.pc_entities(self.cfg.pc_prefix, disks, self._disk_ids)
+        for s in self.servers:
+            ids += hamod.pc_entities(s["prefix"], s["disks"], s["ids"]) + hamod.server_entities(s["prefix"])
         ids += [e for e in (self.cfg.weather,) if e] + ["sun.sun"]     # the music player: music_loop
         pp = self.cfg.printer_prefix
         if pp:
@@ -971,6 +1183,10 @@ class Agent:
         self.pc = hamod.pc_from_states(st, self.cfg.pc_prefix, disks, self._disk_ids)
         self.net.append((self.pc.get("down"), self.pc.get("up")) if self.pc else (None, None))
         self.cpu_hist.append((self.pc.get("cpu"), tuple(self.pc.get("cores") or ())) if self.pc else (None, ()))
+        for s in self.servers:
+            pc = s["pc"] = hamod.pc_from_states(st, s["prefix"], s["disks"], s["ids"])
+            s["net"].append((pc.get("down"), pc.get("up")) if pc else (None, None))
+            s["cpu_hist"].append((pc.get("cpu"), tuple(pc.get("cores") or ())) if pc else (None, ()))
         self.weather = hamod.weather_text(st.get(self.cfg.weather)) if self.cfg.weather else ""
         if self.cfg.weather and time.monotonic() - self._fc_at > 1800:
             self._fc_at = time.monotonic()           # today's high / low / rain chance, every 30 min
@@ -1169,7 +1385,9 @@ class Agent:
             web.post("/play", self.h_play), web.post("/pause", self.h_pause), web.post("/stop", self.h_stop),
             web.post("/notify", self.h_notify), web.post("/caption", self.h_caption),
             web.get("/status", self.h_status), web.get("/events", self.h_events),
-            web.get("/frame", self.h_frame), web.post("/volume", self.h_volume), web.get("/panel", self.h_panel)])
+            web.get("/frame", self.h_frame), web.post("/volume", self.h_volume), web.post("/eq", self.h_eq),
+            web.post("/mute", self.h_mute),
+            web.get("/panel", self.h_panel)])
         return app
 
     async def h_play(self, req: web.Request) -> web.Response:
@@ -1226,14 +1444,16 @@ class Agent:
             m = self.current["meta"]
             video = {k: m.get(k) for k in ("artist", "title", "year", "mix", "kind", "duration", "up_next")}
             video["position"] = float(m.get("start") or 0) + await self.position()
-        vol = None
+        vol = muted = None
         with contextlib.suppress(MpvError):
             vol = await self.mpv.get("volume", None)
+            muted = await self.mpv.get("mute", None)
         return web.json_response({"name": self.name, "state": state,
                                   "id": self.current["id"] if self.current else None,
                                   "position": await self.position(), "mode": self.mode,
                                   "music": bool(self.music), "video": video,
                                   "volume": round(vol) if isinstance(vol, (int, float)) else None,
+                                  "muted": bool(muted), "eq": self.eq,
                                   "frame": self.frame_n if self.current and self.frame else 0})
 
     async def h_frame(self, req: web.Request) -> web.Response:
@@ -1246,6 +1466,21 @@ class Agent:
         vol = max(0, min(100, int((await req.json()).get("volume", 100))))
         await self.set_volume(vol)
         return web.json_response({"ok": True, "volume": vol})
+
+    async def h_mute(self, req: web.Request) -> web.Response:
+        """{"mute": bool}: the video's sound off or on, for the Stream Deck."""
+        mute = bool((await req.json()).get("mute", True))
+        await self.mpv.set("mute", mute)
+        self._media_force = True                    # Home Assistant shows it at once
+        return web.json_response({"ok": True, "muted": mute})
+
+    async def h_eq(self, req: web.Request) -> web.Response:
+        """{"on": bool, "bass" / "mid" / "treble": -10..10 dB}: the videos' equalizer; what is left out stays."""
+        try:
+            await self.set_eq(await req.json())
+        except (MpvError, asyncio.TimeoutError) as err:
+            raise web.HTTPServiceUnavailable(text=f"mpv: {err}") from err
+        return web.json_response({"ok": True, "eq": self.eq})
 
     async def h_events(self, req: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20)
@@ -1277,8 +1512,10 @@ class Agent:
             self.bus = LcdBus(c.mqtt_host, c.mqtt_port, *self.mqtt_login, c.mqtt_id, c.mqtt_name, c.mqtt_announce,
                               c.mqtt_topic, (c.width, c.height),
                               lambda a: loop.call_soon_threadsafe(self.notify, a.title, a.text, int(a.seconds * 1000),
-                                                                  a.level, a.icon),
+                                                                  a.level, a.icon, a.color),
                               c.mqtt_summary, lambda b: loop.call_soon_threadsafe(self.set_homelab, b), c.mqtt_group)
+            if c.mqtt_news:
+                self.bus.listen(c.mqtt_news, lambda t, p: loop.call_soon_threadsafe(self.set_news, t, p))
             if c.ha_media:
                 from mvpi.hamedia import MediaPlayer
                 self.media = MediaPlayer(c.mqtt_id, c.ha_media, self.bus.topic + "/status", c.ha_discovery)
@@ -1293,7 +1530,8 @@ class Agent:
         tasks = [asyncio.create_task(c) for c in (self.mpv.run(), self.ha_loop(), self.panel_loop(),
                                                   self.register_loop(), self.anim_loop(),
                                                   self.scene_loop(), self.clock_loop(), self.meter_loop(),
-                                                  self.media_loop(), self.title_loop(), self.music_loop(),
+                                                  self.media_loop(), self.title_loop(),
+                                                  self.title_loop(self._news_source, NEWS_LINES), self.music_loop(),
                                                   self.name_loop(), self.quiet_loop())]
         try:
             await asyncio.gather(*tasks)

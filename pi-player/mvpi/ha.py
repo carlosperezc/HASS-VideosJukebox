@@ -98,6 +98,7 @@ PC_KEYS = {"cpu": ("cpu",), "ram": ("ram",), "net_down": ("net_down", "download"
            "net_up": ("net_up", "upload"), "top_cpu": ("top_cpu", "top_process_cpu"),
            "top_ram": ("top_ram", "top_process_ram"), "freq": ("cpu_freq", "cpu_frequency"), "swap": ("swap",),
            "procs": ("processes",), "boot": ("last_boot",)}
+SERVER_KEYS = {"temp": ("cpu_temperature", "temp"), "load": ("load",)}    # only the Linux hosts have these
 
 
 def pc_disk_ids(all_ids, prefix: str, disks: list[str]) -> dict[str, str]:
@@ -107,6 +108,8 @@ def pc_disk_ids(all_ids, prefix: str, disks: list[str]) -> dict[str, str]:
     for d in disks:
         exact = f"{prefix}disk_{d}"
         cands = sorted(e for e in all_ids if e == exact or (e.startswith(exact + "_") and e.endswith("_used")))
+        if d == "root" and f"{prefix}disk_used" in all_ids:      # "Disk / used": the slash leaves no name
+            cands = [f"{prefix}disk_used"]
         if cands:
             out[d] = cands[0]
     return out
@@ -118,8 +121,13 @@ def pc_entities(prefix: str, disks: list[str], disk_ids: dict[str, str] | None =
            [disk_ids.get(d, f"{prefix}disk_{d}") for d in disks]
 
 
+def server_entities(prefix: str) -> list[str]:
+    """The sensors only PC Monitor on Linux has, besides pc_entities."""
+    return [prefix + n for names in SERVER_KEYS.values() for n in names]
+
+
 def _pick(st: dict, prefix: str, key: str) -> dict | None:
-    for n in PC_KEYS[key]:
+    for n in PC_KEYS.get(key) or SERVER_KEYS[key]:
         if st.get(prefix + n):
             return st[prefix + n]
     return None
@@ -144,6 +152,12 @@ def pc_from_states(st: dict[str, dict | None], prefix: str, disks: list[str],
         "procs": _num(_pick(st, prefix, "procs")), "boot": (_pick(st, prefix, "boot") or {}).get("state"),
         "disks": [],
     }
+    temp, load = _num(_pick(st, prefix, "temp")), _pick(st, prefix, "load")
+    if temp is not None:
+        out["temp"] = temp
+    if _num(load) is not None:
+        la = load.get("attributes") or {}
+        out["load"] = [v for v in (_num(load), la.get("load_5"), la.get("load_15")) if v is not None]
     for d in disks:
         s = st.get(disk_ids.get(d, f"{prefix}disk_{d}"))
         if not s:

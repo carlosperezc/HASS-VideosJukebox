@@ -16,7 +16,9 @@ import yaml
 
 from mvpi.panel import Fonts
 
+from . import ui
 from .controller import Config, Controller
+from .iconset import IconSet
 from .ma import MusicAssistant
 
 log = logging.getLogger("mvdeck")
@@ -42,6 +44,7 @@ def load_config(path: str) -> Config:
 async def amain(path: str):
     from .surface import StreamDeckSurface
     cfg = load_config(path)
+    ui.use_icons(IconSet.load(cfg.icons))
     token = os.environ.get("MA_TOKEN", "").strip()
     if not token:
         log.error("MA_TOKEN is empty: put a Music Assistant token in /etc/mvpi/mvpi.env")
@@ -59,14 +62,15 @@ async def amain(path: str):
                 log.error("HA_TOKEN is empty: the PC and Home Assistant pages need it (/etc/mvpi/mvpi.env)")
             ha = HomeAssistant(cfg.ha_url, ha_token, session, cfg.ha_verify_ssl)
             pc = PcPage(cfg.pc, ha, session, fonts) if cfg.pc else None
-            names = {"music", "speakers"} | ({pc.name} if pc else set())
+            names = {"music", "speakers", "Sound"} | ({pc.name} if pc else set())
             for n, pg in enumerate(cfg.pages, 1):
                 page = HaPage(pg, ha, session, fonts, name="Page %d" % n)
                 while page.name in names:          # page names must differ: they identify the page
                     page.name += " "
                 names.add(page.name)
                 pages.append(page)
-        ctrl = Controller(cfg, MusicAssistant(cfg.ma_url, token, session), surface, fonts, pc, pages, ha)
+        ctrl = Controller(cfg, MusicAssistant(cfg.ma_url, token, session), surface, fonts, pc, pages, ha,
+                          sound=cfg.eq is not False and bool(cfg.agent_url))
         surface.ctrl = ctrl
         poller = asyncio.create_task(ctrl.run())
         try:

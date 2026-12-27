@@ -302,6 +302,56 @@ def test_pc_sensors_named_after_their_display_names_are_found():
     assert pc["disks"] == [{"mount": "C:", "label": "WINDOWS", "used": 69.5, "free": 283.5, "total": None}]
 
 
+def test_server_page_like_the_pcs(tmp_path):
+    """Each host under `servers:` gets its own idle page after the PC's, while its sensors come."""
+    from mvpi.panel import SERVER_PAGE, Fonts, PanelData, render
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("servers:\n  - {name: srv, prefix: sensor.srv_, disks: [root, mnt_data]}\n", encoding="utf-8")
+    c = Config.load(str(cfg))
+    c.shm_dir, c.idle_page_s, c.pc_disks, c.printer_prefix = str(tmp_path), 1, [], ""
+    agent = Agent(c, mpv=FakeMpv())
+    states = {"sensor.srv_cpu": {"state": "12", "attributes": {"cores": [10, 14, 11, 13]}},
+              "sensor.srv_ram": {"state": "72", "attributes": {"used_gb": 10.7, "total_gb": 15.5}},
+              "sensor.srv_download": {"state": "244"}, "sensor.srv_upload": {"state": "113"},
+              "sensor.srv_cpu_temperature": {"state": "42.0"},
+              "sensor.srv_load": {"state": "0.71", "attributes": {"load_5": 1.66, "load_15": 2.8}},
+              "sensor.srv_disk_used": {"state": "16.2", "attributes": {"mount": "/", "free_gb": 754.7, "total_gb": 940.9}},
+              "sensor.srv_disk_mnt_data_used": {"state": "30", "attributes": {"mount": "/mnt/data"}}}
+
+    class FakeHa:
+        async def entity_ids(self):
+            return list(states)
+
+        async def states(self, ids):
+            return {i: states.get(i) for i in ids}
+    agent.ha = FakeHa()
+    asyncio.run(agent.poll_ha())
+    pc = agent.servers[0]["pc"]
+    assert agent.pc is None and pc["temp"] == 42 and pc["load"] == [0.71, 1.66, 2.8] and pc["down"] == 244
+    assert [d["mount"] for d in pc["disks"]] == ["/", "/mnt/data"] and pc["disks"][0]["used"] == 16.2
+    import mvpi.agent as am
+    real = am.time.monotonic
+    base = real()
+    try:
+        seen = set()
+        for i in range(4):
+            am.time.monotonic = lambda i=i: base + i
+            seen.add(agent.idle_page())
+    finally:
+        am.time.monotonic = real
+    assert seen == {0, SERVER_PAGE}
+    data = asyncio.run(agent.panel_data())
+    data.page = SERVER_PAGE
+    page = render("idle", data, Fonts(), (1920, 480))
+    assert page.size == (1920, 480) and page.tobytes() != render("idle", PanelData(now=data.now), Fonts(), (1920, 480)).tobytes()
+    del states["sensor.srv_cpu"]                       # the host is off: its page goes, no crash if it was showing
+    asyncio.run(agent.poll_ha())
+    assert agent.servers[0]["pc"] is None and agent.idle_page() == 0
+    data = asyncio.run(agent.panel_data())
+    data.page = SERVER_PAGE
+    render("idle", data, Fonts(), (1920, 480))
+
+
 def test_gadget_idle_layout_draws_with_and_without_data():
     from datetime import datetime
     from mvpi.panel import Fonts, PanelData, render
@@ -368,7 +418,9 @@ def test_home_lab_page_comes_from_lcd_notifiers_summary(tmp_path):
         am.time.monotonic = real
     assert set(seen) == {0, 2}
     img = render("idle", PanelData(page=2, homelab=lab), Fonts(), (1920, 462))
-    assert img.getpixel((653, 140)) == RED                                    # Docker's tile stripe
+    from mvpi.panel import grid_in
+    tx, tw = grid_in(1, 2)                   # the tiles: 5 across the two middle grid columns
+    assert img.getpixel((tx + (tw - 4 * 14) // 5 + 14 + 3, 140)) == RED      # Docker's tile stripe
 
 
 def test_3d_print_replaces_weather_while_printing():
@@ -795,4 +847,59 @@ def test_mpv_restarts_only_between_videos_when_big(tmp_path):
         assert not m.ready.is_set()             # a play arriving now waits
         await asyncio.sleep(0.01)
         assert m.restarts == 1 and m.ready.is_set() and not a._restarting
+    asyncio.run(run())
+
+
+def test_equalizer_live_kept_and_set_again(tmp_path):
+    from mvpi import eq
+
+    async def run():
+        cfg = Config(shm_dir=str(tmp_path), volume_file="", eq_file=str(tmp_path / "state" / "eq.json"),
+                     jukebox_url="http://127.0.0.1:1")
+        mpv = FakeMpv()
+        agent = Agent(cfg, mpv=mpv)
+        mpv.on_event = agent.on_mpv
+        await mpv.emit(event="mpv-started")
+        assert mpv.last("af") == [("af", "add", eq.graph(eq.FLAT))]
+        await agent.play({"id": 1, "url": "http://x/1.ts"})
+        assert len(mpv.last("af")) == 1                          # already made with these settings
+        await agent.set_eq({"bass": 6, "treble": 99, "mid": "junk"})
+        assert agent.eq == {"on": True, "bass": 6, "mid": 0, "treble": 10}
+        live = mpv.last("af-command")
+        assert ("af-command", "eq", "g", "6", "bass@bass") in live
+        assert ("af-command", "eq", "volume", "-10dB", "volume@pre") in live      # room for the boost
+        assert len(mpv.last("af")) == 1                          # not made again: no gap
+        mpv.cmds.clear()
+        await mpv.emit(event="playback-restart")                 # a seek: mpv is back to the old gains
+        await agent._eq_task
+        assert mpv.last("af-command") == live
+        await agent.play({"id": 2, "url": "http://x/2.ts"})      # the next video starts with them
+        names = [c[0] for c in mpv.cmds]
+        assert mpv.last("af") == [("af", "add", eq.graph(agent.eq))]
+        assert names.index("af") < names.index("loadfile")
+        mpv.cmds.clear()
+        await agent.set_eq({"on": False})                        # off: flat, the bands are remembered
+        assert ("af-command", "eq", "g", "0", "bass@bass") in mpv.last("af-command")
+        assert Agent(cfg, mpv=FakeMpv()).eq == {"on": False, "bass": 6, "mid": 0, "treble": 10}
+    asyncio.run(run())
+
+
+def test_equalizer_over_http(tmp_path):
+    import aiohttp
+
+    async def run():
+        port = 18093
+        agent, mpv, runner = await start_agent(port, tmp_path)
+        agent.cfg.eq_file = ""
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.post(f"http://127.0.0.1:{port}/eq", json={"on": True, "mid": -3}) as r:
+                    assert (await r.json())["eq"]["mid"] == -3
+                async with s.post(f"http://127.0.0.1:{port}/mute", json={"mute": True}) as r:
+                    assert r.status == 200 and mpv.props["mute"] is True
+                async with s.get(f"http://127.0.0.1:{port}/status") as r:
+                    st = await r.json()
+                    assert st["eq"]["mid"] == -3 and st["muted"] is True
+        finally:
+            await runner.cleanup()
     asyncio.run(run())

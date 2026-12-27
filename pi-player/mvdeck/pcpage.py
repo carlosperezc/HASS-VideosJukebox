@@ -24,7 +24,7 @@ config.yaml, deck.pc:
   media: hackintosh           # PC Monitor's node: sensor.<node>_media_title, image.<node>_media_art, ...
   volume_step: 2
 
-Dials: 1 the PC's volume (push: mute); 2 (push) is the deck's next page. The strip: the PC's now playing; tap above dial 1 = previous,
+Dials: 1 the PC's volume (push: mute); 2 (push) is the deck's next page (hold: Sound). The strip: the PC's now playing; tap above dial 1 = previous,
 2-3 = play/pause, 4 = next.
 """
 from __future__ import annotations
@@ -59,6 +59,10 @@ DOMAIN_LOOK = {
 }
 
 
+# Domains whose keys are on or off: an icon set's _on / _off pictures.
+TOGGLES = ("light", "switch", "input_boolean", "fan", "cover", "media_player", "climate")
+
+
 class HaPage:
     """A page of up to 8 keys driving Home Assistant entities."""
 
@@ -90,14 +94,15 @@ class HaPage:
     def touch(self, kind: str, x: int):
         return None
 
-    def strip(self, page_hint: str = "") -> Image.Image:
+    def strip(self, page_hint: str = "", acts: list | None = None) -> Image.Image:
         img = ui.strip_bg()
         p = Painter(img, self.fonts)
         if self.msg and self.msg[1] > time.time():
             p.text((400, 50), self.msg[0], 28, TEXT, bold=True, anchor="mm", width=760)
             return img
-        p.text((400, 38), self.name, 30, TEXT, bold=True, anchor="mm", width=760)
-        p.text((400, 74), page_hint, 15, ui.FAINT, anchor="mm", width=760)
+        p.text((400, 28), self.name, 28, TEXT, bold=True, anchor="mm", width=760)
+        p.text((400, 60), page_hint, 15, ui.FAINT, anchor="mm", width=760)
+        ui.actions(p, acts)
         return img
 
     def _sub(self, ent: str, ok: bool, state: str | None) -> str:
@@ -174,12 +179,29 @@ class HaPage:
             if k.get("image"):
                 out.append(key_label(self.fonts, k.get("label", ""), sub, on=on, dim=not ok, icon=k.get("image")))
                 continue
+            pic = self._set_picture(k, ent, state, ok)
+            if pic is not None:
+                out.append(pic)
+                continue
             glyph, tint_on, tint_off = DOMAIN_LOOK.get((ent or "").split(".")[0], ("dot", "blue", "blue"))
             tint = k.get("color") or (tint_on if on or tint_on == tint_off else tint_off)
             out.append(ui.key_ha(self.fonts, k.get("label", ""), sub, k.get("icon") or glyph, tint, dim=not ok))
         while len(out) < 8:
             out.append(ui.key_blank())
         return out
+
+    @staticmethod
+    def _set_picture(k: dict, ent: str | None, state: str | None, ok: bool) -> Image.Image | None:
+        """The icon set's picture for this key: its `icon:`, else its label ("Écrans" -> switch_ecrans_on/_off).
+        Switches (lights, switches...) take their on or off picture. None: drawn as before."""
+        if not ui.ICONS:
+            return None
+        names = [k["icon"]] if k.get("icon") else [k.get("label", "")]
+        toggle = (ent or "").split(".")[0] in TOGGLES
+        for n in names:
+            if n and ui.ICONS.has(n):
+                return ui.set_key(n, (state == "on") if toggle else None, dim=not ok)
+        return None
 
 
 class PcPage(HaPage):
@@ -275,7 +297,7 @@ class PcPage(HaPage):
         return self.media({0: "previous", 3: "next"}.get(zone, "play_pause"))
 
     # ---------------------------------------------------------------- drawing
-    def strip(self, page_hint: str = "") -> Image.Image:
+    def strip(self, page_hint: str = "", acts: list | None = None) -> Image.Image:
         f = self.fonts
         img = ui.cover_bg(self.art if self.pc_online() else None)
         p = Painter(img, f)
@@ -284,8 +306,9 @@ class PcPage(HaPage):
             p.text((400, 50), self.msg[0], 28, TEXT, bold=True, anchor="mm", width=760)
             return img
         if not self.pc_online():
-            p.text((400, 40), "PC is off", 26, TEXT, bold=True, anchor="mm")
-            p.text((400, 72), page_hint, 15, ui.FAINT, anchor="mm")
+            p.text((400, 28), "PC is off", 26, TEXT, bold=True, anchor="mm")
+            p.text((400, 60), page_hint, 15, ui.FAINT, anchor="mm")
+            ui.actions(p, acts)
             return img
         st = self.states.get(self.e_title) or {}
         a = st.get("attributes") or {}
@@ -293,26 +316,26 @@ class PcPage(HaPage):
         if self.art:
             try:
                 art = Image.open(io.BytesIO(self.art)).convert("RGB")
-                art.thumbnail((92, 92))
+                art.thumbnail((72, 72))
                 img.paste(art, (4, 4))
             except OSError:
                 pass
-        x = 108
+        x = 88
         playing = a.get("state") == "playing"
         if a.get("title"):
-            p.text((x, 22), a.get("title"), 23, TEXT, bold=True, anchor="lm", width=440)
-            p.text((x, 50), " — ".join(v for v in (a.get("artist"), a.get("album")) if v), 17, ui.SOFT,
-                   anchor="lm", width=440)
+            p.text((x, 16), a.get("title"), 21, TEXT, bold=True, anchor="lm", width=460)
+            p.text((x, 39), " — ".join(v for v in (a.get("artist"), a.get("album")) if v), 16, ui.SOFT,
+                   anchor="lm", width=460)
             dur = float(a.get("duration") or 0)
             pos = float(a.get("position") or 0)
             if playing and a.get("position_at"):
                 pos = min(dur or pos, pos + max(0, now - float(a["position_at"])))
-            p.text((x, 82), fmt_time(pos), 15, ui.SOFT, anchor="lm")
-            ui.sbar(p, x + 50, 76, 300, 10, pos / dur if dur else 0, on=playing)
-            p.text((x + 410, 82), "-" + fmt_time(max(0, dur - pos)) if dur else "", 15, ui.SOFT, anchor="rm")
+            p.text((x, 63), fmt_time(pos), 15, ui.SOFT, anchor="lm")
+            ui.sbar(p, x + 50, 58, 300, 10, pos / dur if dur else 0, on=playing)
+            p.text((x + 410, 63), "-" + fmt_time(max(0, dur - pos)) if dur else "", 15, ui.SOFT, anchor="rm")
         else:
-            p.text((x, 36), "Nothing playing on the PC", 22, ui.SOFT, bold=True, anchor="lm")
-            p.text((x, 68), page_hint, 15, ui.FAINT, anchor="lm")
+            p.text((x, 26), "Nothing playing on the PC", 22, ui.SOFT, bold=True, anchor="lm")
+            p.text((x, 56), page_hint, 15, ui.FAINT, anchor="lm")
         # volume (right)
         vol = self.vol_target if self.vol_target is not None and now - self.vol_at < 3 else None
         if vol is None:
@@ -322,11 +345,12 @@ class PcPage(HaPage):
             except (TypeError, ValueError):
                 vol = None
         muted = self._state(self.e_mute) == "on"
-        p.d.line((600, 12, 600, 88), fill=ui.SEP, width=1)
-        p.text((612, 24), "PC volume" + ("  (muted)" if muted else ""), 15, (255, 214, 120) if muted else ui.SOFT, anchor="lm")
-        p.text((788, 24), "%s%%" % vol if vol is not None else "–", 20, TEXT, bold=True, anchor="rm")
-        ui.sbar(p, 612, 52, 176, 12, (vol or 0) / 100, on=not muted)
-        p.text((612, 82), "tap: prev · play · next", 13, ui.FAINT, anchor="lm")
+        p.d.line((600, 8, 600, 75), fill=ui.SEP, width=1)
+        p.text((612, 18), "PC volume" + ("  (muted)" if muted else ""), 15, (255, 214, 120) if muted else ui.SOFT, anchor="lm")
+        p.text((788, 18), "%s%%" % vol if vol is not None else "–", 20, TEXT, bold=True, anchor="rm")
+        ui.sbar(p, 612, 36, 176, 12, (vol or 0) / 100, on=not muted)
+        p.text((612, 64), "tap: prev · play · next", 13, ui.FAINT, anchor="lm")
+        ui.actions(p, acts)
         return img
 
 

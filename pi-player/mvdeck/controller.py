@@ -4,7 +4,7 @@ Music page
   keys    [cover: play/pause] [prev] [play/pause] [next]
           [speaker: pick]     [shuffle] [repeat] [like]
   dial 1  volume (push: bar <-> PC volume, when there is a PC page; hold: mute)
-  dial 2  seek (push: next page)
+  dial 2  seek (push: next page; hold: Sound page)
   dial 3  scroll the queue (push: jump to it)
   dial 4  scroll the playlists (push: play it, hold: add the current track to it)
   strip   now playing + progress | queue | playlists; tap zones 1-2 = play/pause, 3/4 = like pushing dial 3/4
@@ -12,6 +12,8 @@ Music page
 Speakers page (from the speaker key)
   keys 0-5 the speakers, 6 more (if any), 7 back. Picking one moves the music there if it was playing.
 
+Sound page (eqpage.py): the videos' equalizer; dial 1 volume, dials 2-4 bass, mid, treble.
+Hold dial 2 to open it from any page, and to go back to music. The strip's last line says what each push does.
 PC page (deck.pc in the config, see pcpage.py): Home Assistant keys and the PC's media and volume.
 Home Assistant pages (deck.pages): 8 keys each, for lights, switches, scenes, scripts...
 Pages go music -> PC -> deck.pages in order. Next page: push dial 2 (on every page), or swipe the strip
@@ -35,11 +37,12 @@ from PIL import Image
 from mvpi.panel import Fonts
 
 from . import ui
+from .eqpage import EqPage
 from .ma import MaError, MusicAssistant, elapsed
 
 log = logging.getLogger("mvdeck")
 
-HOLD_S = 0.8          # dial 4 held this long = add to playlist; dial 1 = mute
+HOLD_S = 0.8          # dial 4 held this long = add to playlist; dial 1 = mute; dial 2 = Sound page
 PC_VOL_S = 30         # dial 1 goes back to the bar's volume after this long untouched on the PC's
 BROWSE_S = 8          # a scrolled queue/playlist cursor goes back after this
 OVER_S = 2            # volume/seek overlay stays this long after the last turn
@@ -68,11 +71,13 @@ class Config:
     pc: dict = field(default_factory=dict)             # the PC page; empty = no PC page
     pages: list[dict] = field(default_factory=list)    # Home Assistant pages: {name, keys: [...]}, after PC
     agent_url: str = "http://127.0.0.1:8090"           # the bar screen's agent: what video the jukebox plays here
+    eq: dict | bool = field(default_factory=dict)      # the Sound page: {presets: [...]}; false = no Sound page
+    icons: str = "forge"                               # icon set: a folder of mvdeck/icons, or a path; "" = drawn
 
 
 class Controller:
     def __init__(self, cfg: Config, ma: MusicAssistant, surface: Surface, fonts: Fonts, pc=None,
-                 ha_pages: list | None = None, ha=None):
+                 ha_pages: list | None = None, ha=None, sound: bool = False):
         self.cfg, self.ma, self.surface, self.fonts = cfg, ma, surface, fonts
         self.ha = ha                       # mvpi.ha.HomeAssistant: the jukebox's buttons
         self.video: dict | None = None     # the music video playing on this Pi (agent /status), or None
@@ -80,7 +85,8 @@ class Controller:
         self.frame_n = 0
         self._http = None
         self.pc = pc                       # pcpage.PcPage or None
-        self.ha_pages = ([pc] if pc else []) + list(ha_pages or [])   # pcpage.HaPage, after music
+        self.eq = EqPage(cfg.eq if isinstance(cfg.eq, dict) else {}, fonts, self._agent) if sound else None
+        self.ha_pages = ([self.eq] if self.eq else []) + ([pc] if pc else []) + list(ha_pages or [])   # after music
         self.pc_read_at = 0.0
         self.page = "music"
         self.spk_page = 0
@@ -106,6 +112,7 @@ class Controller:
         self.lists: list[dict] = []
         self.push4_at: float | None = None
         self.push1_at: float | None = None
+        self._holds: dict[int, asyncio.TimerHandle] = {}    # dials down whose hold has not happened yet
         self.vol_pc = False                # dial 1 turns the PC's volume (pushed over from the bar's)
         self.vol_pc_at = 0.0
         # drawing
@@ -177,11 +184,14 @@ class Controller:
 
     async def read_video(self):
         st = await self._agent("GET", "/status") if self.cfg.agent_url else None
+        if self.eq:
+            self.eq.update(st)
         v = (st or {}).get("video")
         if not v or st.get("state") not in ("playing", "paused"):
             self.video, self.frame, self.frame_n = None, None, 0
             return
-        self.video = {**v, "paused": st["state"] == "paused", "volume": st.get("volume")}
+        self.video = {**v, "paused": st["state"] == "paused", "volume": st.get("volume"),
+                      "muted": bool(st.get("muted"))}
         n = int(st.get("frame") or 0)
         if n and n != self.frame_n:
             self.frame = await self._agent("GET", "/frame")
@@ -190,8 +200,12 @@ class Controller:
             self.frame = None
 
     def vmode(self) -> bool:
-        """The music page follows the video while the jukebox plays one on this Pi."""
-        return bool(self.video) and self.page == "music"
+        """The music page follows the video while the jukebox plays one on this Pi (and so does the
+        volume dial on the Sound page)."""
+        return bool(self.video) and (self.page == "music" or self._on_sound())
+
+    def _on_sound(self) -> bool:
+        return self.eq is not None and self.page == self.eq.name
 
     async def _video_pause(self):
         await self._agent("POST", "/pause", {"pause": not self.video.get("paused")})
@@ -225,7 +239,7 @@ class Controller:
             artist = "%s · %s" % (artist, v["year"]) if artist else str(v["year"])
         vol = self.vol_target if self.vol_target is not None else v.get("volume")
         s = {"speaker": "Jukebox" + (" · %s" % v["mix"] if v.get("mix") else ""), "title": title, "artist": artist,
-             "pos": v.get("position") or 0, "dur": v.get("duration") or 0, "volume": vol, "muted": False}
+             "pos": v.get("position") or 0, "dur": v.get("duration") or 0, "volume": vol, "muted": v.get("muted"), "acts": self.acts()}
         if self.vol_target is not None:
             if now - self.vol_at < OVER_S:
                 s["over1"] = {"label": "Volume", "value": "%d%%" % self.vol_target, "frac": self.vol_target / 100}
@@ -299,7 +313,9 @@ class Controller:
             return
         self._touch()
         hp = self.hp()
-        if hp:
+        if self._on_sound() and i == 7:
+            self.page = "music"
+        elif hp:
             self._run(hp.press(i))
         elif self.vmode():
             act = {2: self._video_pause, 1: lambda: self._jukebox("previous"),
@@ -323,8 +339,8 @@ class Controller:
         self._touch()
         now = time.time()
         hp = self.hp()
-        if hp:
-            if i == 3:
+        if hp and not (self._on_sound() and i == 0):          # dial 1 on the Sound page: volume, below
+            if i == 3 and not self._on_sound():
                 self.flip(1 if steps > 0 else -1)
             else:
                 c = hp.dial_turn(i, steps)
@@ -371,12 +387,24 @@ class Controller:
 
     def dial_push(self, i: int, pressed: bool):
         self._touch()
-        if i == 1:                         # dial 2: next page, everywhere
-            if pressed:
+        if i == 1:                         # dial 2, everywhere: next page; held: the Sound page and back
+            if not self.eq:
+                if pressed:
+                    self.flip(1)
+            elif pressed:
+                self._hold(i, self._toggle_sound)
+            elif self._released(i):
                 self.flip(1)
             return
+        if self._on_sound() and i in (2, 3):
+            if pressed:
+                self._hold(i, lambda: self.eq.hold(i))
+            else:
+                self._released(i)
+            return
+        self._released(i)                  # pressed on the Sound page, let go on another one
         hp = self.hp()
-        if hp:
+        if hp and not (self._on_sound() and i == 0):
             c = hp.dial_push(i, pressed)
             if c:
                 self._run(c)
@@ -390,7 +418,9 @@ class Controller:
             if held or not self.pc:
                 if self.vol_pc:
                     self._run(self.pc.mute())
-                elif not self.vmode():
+                elif self.vmode():
+                    self._run(self._video_mute())
+                else:
                     self._run(self._mute())
             else:
                 self._swap_volume()
@@ -410,6 +440,47 @@ class Controller:
             return
         if i == 2:
             self._run(self._jump())
+
+    def _hold(self, i: int, action):
+        """Do `action` once dial i has been down for HOLD_S, without waiting for its release."""
+        def fire():
+            self._holds.pop(i, None)
+            self._touch()
+            action()
+            self.draw()
+        self._released(i)
+        self._holds[i] = asyncio.get_running_loop().call_later(HOLD_S, fire)
+
+    def _released(self, i: int) -> bool:
+        """Dial i let go: True if that was before its hold happened (a short push)."""
+        t = self._holds.pop(i, None)
+        if t:
+            t.cancel()
+        return t is not None
+
+    def _toggle_sound(self):
+        self.page = "music" if self._on_sound() else self.eq.name
+
+    async def _video_mute(self):
+        r = await self._agent("POST", "/mute", {"mute": not self.video.get("muted")})
+        if r is None:
+            self.say("The bar screen did not answer")
+
+    def acts(self) -> list[list[tuple[str, str]]]:
+        """What pushing and holding each dial does now, for the strip's last line (ui.actions)."""
+        pages = [("Push", "page")] if len(self.pages()) > 1 or self._on_sound() else []
+        if self.eq:
+            pages.append(("Hold", "music" if self._on_sound() else "sound"))
+        hp = self.hp()
+        if hp and not self._on_sound():
+            return [[("Push", "mute")] if hp is self.pc and self.pc.pc_online() else [], pages, [], [("Turn", "pages")]]
+        vol = [("Push", "bar vol" if self.vol_pc else "PC vol"), ("Hold", "mute")] if self.pc else [("Push", "mute")]
+        if self._on_sound():
+            reset = [("Hold", "0 dB")] if self.eq.ok else []
+            return [vol, pages, reset, reset]
+        if self.vmode():
+            return [vol, pages, [], []]
+        return [vol, pages, [("Push", "play it")], [("Push", "play"), ("Hold", "add song")]]
 
     def _swap_volume(self):
         if not self.vol_pc and not self.pc.pc_online():
@@ -439,7 +510,8 @@ class Controller:
         return s
 
     def pages(self) -> list[str]:
-        return ["music"] + [pg.name for pg in self.ha_pages]
+        """The pages dial 2 goes through; the Sound page is opened by holding it instead."""
+        return ["music"] + [pg.name for pg in self.ha_pages if pg is not self.eq]
 
     def flip(self, direction: int):
         """Next/previous page (the speakers page counts as music)."""
@@ -650,7 +722,7 @@ class Controller:
              "title": self._title(cur) if cur else "", "artist": self._artist(cur),
              "pos": elapsed(self.q), "dur": self._dur(),
              "volume": self.vol_target if self.vol_target is not None else self.pl.get("volume_level"),
-             "muted": self.pl.get("volume_muted")}
+             "muted": self.pl.get("volume_muted"), "acts": self.acts()}
         if self.vol_target is not None:
             if now - self.vol_at < OVER_S:
                 s["over1"] = {"label": "Volume", "value": "%d%%" % self.vol_target, "frac": self.vol_target / 100}
@@ -664,7 +736,7 @@ class Controller:
         ci = self.q.get("current_index")
         if self.qcur is not None and now - self.qcur_at < BROWSE_S and self.qcur != ci:
             it = self.qcur_item
-            s["queue"] = {"label": "Queue %d/%d  push: play" % (self.qcur + 1, n), "active": True,
+            s["queue"] = {"label": "Queue  %d/%d" % (self.qcur + 1, n), "active": True,
                           "title": self._title(it) if it else "…", "sub": self._artist(it)}
         else:
             self.qcur, self.qcur_item = None, None
@@ -674,8 +746,8 @@ class Controller:
                           "sub": self._artist(nx)}
         pl = self._cur_list()
         if pl:
-            s["lists"] = {"label": "Push: play · hold: add", "active": True,
-                          "title": pl.get("name", ""), "sub": "%d/%d" % (self.lcur % len(self.lists) + 1, len(self.lists))}
+            s["lists"] = {"label": "Playlist  %d/%d" % (self.lcur % len(self.lists) + 1, len(self.lists)),
+                          "active": True, "title": pl.get("name", ""), "sub": ""}
         else:
             s["lists"] = {"label": "Playlists", "title": "Turn to browse", "sub": ""}
         return self._pc_volume(s, now)
@@ -692,13 +764,13 @@ class Controller:
                 on = p.get("player_id") == self.pid
                 state = {"playing": "playing", "paused": "paused"}.get(p.get("state") or "", "")
                 out.append(ui.key_text(f, p["_name"], "selected" if on else state, on=on,
-                                       tint="blue" if on else "slate"))
+                                       tint="blue" if on else "slate", framed=True))
             while len(out) < (6 if more else 7):
                 out.append(ui.key_blank())
             if more:
                 out.append(ui.key_text(f, "More", "%d/%d" % (self.spk_page + 1, (len(self.players) + 5) // 6),
-                                       tint="indigo"))
-            out.append(ui.key_icon(f, "back", "Back", tint="slate", off_tint=None))
+                                       tint="indigo", framed=True))
+            out.append(ui.key_icon(f, "back", "Back", tint="slate", off_tint=None, framed=True))
             return out
         if self.vmode():
             v = self.video
@@ -721,7 +793,8 @@ class Controller:
             ui.key_icon(f, "prev", tint="purple", off_tint=None),
             ui.key_icon(f, "pause" if playing else "play", tint="pink", off_tint=None),
             ui.key_icon(f, "next", tint="purple", off_tint=None),
-            ui.key_text(f, self.pl.get("_name") or "No speaker", "speaker", dim=not self.pl, tint="blue"),
+            ui.key_text(f, self.pl.get("_name") or "No speaker", "speaker", dim=not self.pl, tint="blue",
+                       framed=True),
             ui.key_icon(f, "shuffle", "Shuffle", on=bool(self.q.get("shuffle_enabled")), tint="violet"),
             ui.key_icon(f, "repeat1" if rep == "one" else "repeat", {"off": "Repeat", "all": "All", "one": "One"}
                         .get(rep, "Repeat"), on=rep != "off", tint="teal"),
@@ -783,7 +856,15 @@ class Controller:
         if hp:
             self._strip_key = None
             pages = self.pages()
-            img = hp.strip("Page %d/%d · push dial 2: next page" % (pages.index(self.page) + 1, len(pages)))
+            if self._on_sound():
+                st = self.strip_state()
+                if self.vmode() and not (self.msg and "msg" in st):
+                    st = self.video_strip_state()
+                if "msg" in st and not self.msg:       # Music Assistant is away: the equalizer still works
+                    st = {}
+                img = hp.strip(self.acts(), st, bool(self.video))
+            else:
+                img = hp.strip("Page %d/%d" % (pages.index(self.page) + 1, len(pages)), self.acts())
         elif getattr(self.surface, "threaded", False):
             img = None
             self._strip_later()

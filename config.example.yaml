@@ -7,6 +7,7 @@ mixes:
   "80s": ["80s Favorites"]
   "90s": ["90s Favorites"]
   "2000s": ["2000s favorites"]
+  "70s": ["70s Favorites"]
   "80s + 90s": ["80s Favorites", "90s Favorites"]
   "90s + 2000s": ["90s Favorites", "2000s favorites"]
   "80s to 2000s": ["80s Favorites", "90s Favorites", "2000s favorites"]
