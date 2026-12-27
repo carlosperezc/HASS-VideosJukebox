@@ -848,3 +848,58 @@ def test_mpv_restarts_only_between_videos_when_big(tmp_path):
         await asyncio.sleep(0.01)
         assert m.restarts == 1 and m.ready.is_set() and not a._restarting
     asyncio.run(run())
+
+
+def test_equalizer_live_kept_and_set_again(tmp_path):
+    from mvpi import eq
+
+    async def run():
+        cfg = Config(shm_dir=str(tmp_path), volume_file="", eq_file=str(tmp_path / "state" / "eq.json"),
+                     jukebox_url="http://127.0.0.1:1")
+        mpv = FakeMpv()
+        agent = Agent(cfg, mpv=mpv)
+        mpv.on_event = agent.on_mpv
+        await mpv.emit(event="mpv-started")
+        assert mpv.last("af") == [("af", "add", eq.graph(eq.FLAT))]
+        await agent.play({"id": 1, "url": "http://x/1.ts"})
+        assert len(mpv.last("af")) == 1                          # already made with these settings
+        await agent.set_eq({"bass": 6, "treble": 99, "mid": "junk"})
+        assert agent.eq == {"on": True, "bass": 6, "mid": 0, "treble": 10}
+        live = mpv.last("af-command")
+        assert ("af-command", "eq", "g", "6", "bass@bass") in live
+        assert ("af-command", "eq", "volume", "-10dB", "volume@pre") in live      # room for the boost
+        assert len(mpv.last("af")) == 1                          # not made again: no gap
+        mpv.cmds.clear()
+        await mpv.emit(event="playback-restart")                 # a seek: mpv is back to the old gains
+        await agent._eq_task
+        assert mpv.last("af-command") == live
+        await agent.play({"id": 2, "url": "http://x/2.ts"})      # the next video starts with them
+        names = [c[0] for c in mpv.cmds]
+        assert mpv.last("af") == [("af", "add", eq.graph(agent.eq))]
+        assert names.index("af") < names.index("loadfile")
+        mpv.cmds.clear()
+        await agent.set_eq({"on": False})                        # off: flat, the bands are remembered
+        assert ("af-command", "eq", "g", "0", "bass@bass") in mpv.last("af-command")
+        assert Agent(cfg, mpv=FakeMpv()).eq == {"on": False, "bass": 6, "mid": 0, "treble": 10}
+    asyncio.run(run())
+
+
+def test_equalizer_over_http(tmp_path):
+    import aiohttp
+
+    async def run():
+        port = 18093
+        agent, mpv, runner = await start_agent(port, tmp_path)
+        agent.cfg.eq_file = ""
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.post(f"http://127.0.0.1:{port}/eq", json={"on": True, "mid": -3}) as r:
+                    assert (await r.json())["eq"]["mid"] == -3
+                async with s.post(f"http://127.0.0.1:{port}/mute", json={"mute": True}) as r:
+                    assert r.status == 200 and mpv.props["mute"] is True
+                async with s.get(f"http://127.0.0.1:{port}/status") as r:
+                    st = await r.json()
+                    assert st["eq"]["mid"] == -3 and st["muted"] is True
+        finally:
+            await runner.cleanup()
+    asyncio.run(run())

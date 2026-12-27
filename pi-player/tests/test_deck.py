@@ -635,3 +635,146 @@ def test_icon_set_on_the_deck_keys():
         assert imgs[1].tobytes() != ui.ICONS.key("bureau", True).tobytes()   # no picture: drawn
     finally:
         ui.use_icons(None)
+
+
+def sound_env(tmp_path, video=None, has_eq=True):
+    """The deck with its Sound page and a fake agent on the bar screen."""
+    posts = []
+    st = {"state": "playing" if video else "idle", "video": video, "volume": 60, "frame": 0}
+    if has_eq:
+        st["eq"] = {"on": True, "bass": 0, "mid": 0, "treble": 0}
+    ma, surf = FakeMA(), FakeSurface()
+    c = Controller(Config(default_player="Salon", state_file=str(tmp_path / "s.json")), ma, surf, Fonts(), sound=True)
+
+    async def agent(method, path, body=None):
+        if method == "GET":
+            return dict(st)
+        posts.append((path, body))
+        if path == "/eq":
+            if not has_eq:
+                return None
+            st["eq"] = dict(body)
+        return {"ok": True, **(body or {})}
+    c._agent = c.eq.agent = agent
+    return ma, surf, c, posts
+
+
+VIDEO = {"title": "T", "artist": "A", "duration": 200, "position": 5}
+
+
+def test_sound_page_presets_dials_and_volume(tmp_path, monkeypatch):
+    monkeypatch.setattr("mvdeck.controller.HOLD_S", 0.05)
+    ma, surf, c, posts = sound_env(tmp_path, VIDEO)
+
+    async def go():
+        await c.refresh()
+        assert c.pages() == ["music"]                            # not in dial 2's round of pages
+        c.dial_push(1, True)
+        assert c.page == "music"
+        await asyncio.sleep(0.1)
+        assert c.page == "Sound"                                 # opens while still held
+        c.dial_push(1, False)
+        assert c.page == "Sound"                                 # letting go is not a push
+        await settle(c)
+        c.key(1, True)                                           # Bass
+        await settle(c)
+        assert posts[-1] == ("/eq", {"on": True, "bass": 6, "mid": 0, "treble": 0})
+        assert c.eq.preset() == "Bass"
+        c.dial_turn(3, -2)                                       # dial 4: treble, not the next page
+        await settle(c)
+        assert c.page == "Sound" and posts[-1][1]["treble"] == -2 and c.eq.preset() == "Custom"
+        c.dial_turn(1, 50)
+        await settle(c)
+        assert posts[-1][1]["bass"] == 10                        # kept within the range
+        c.key(6, True)
+        await settle(c)
+        assert posts[-1][1] == {"on": False, "bass": 10, "mid": 0, "treble": -2}
+        c.dial_turn(0, 5)                                        # dial 1: the video's volume
+        await settle(c, 0.1)
+        assert posts[-1] == ("/volume", {"volume": 70})
+        c.draw()
+        assert surf.strip is not None
+        c.key(7, True)
+        assert c.page == "music"
+    run(go())
+
+
+def test_holding_dials_on_the_sound_page(tmp_path, monkeypatch):
+    monkeypatch.setattr("mvdeck.controller.HOLD_S", 0.05)
+    ma, surf, c, posts = sound_env(tmp_path, VIDEO)
+
+    async def hold(i, secs=0.1):
+        c.dial_push(i, True)
+        await asyncio.sleep(secs)
+        c.dial_push(i, False)
+        await settle(c)
+
+    async def go():
+        await c.refresh()
+        await hold(1)
+        c.key(2, True)                                           # Rock: 4, -2, 3
+        await settle(c)
+        await hold(3, 0.01)                                      # a short push does nothing
+        assert c.eq.eq["treble"] == 3
+        await hold(3)
+        assert posts[-1] == ("/eq", {"on": True, "bass": 4, "mid": -2, "treble": 0})
+        await hold(2)
+        assert posts[-1][1]["mid"] == 0
+        await hold(0)                                            # mute, on the video
+        assert posts[-1] == ("/mute", {"mute": True})
+        await hold(1)
+        assert c.page == "music"
+        await hold(1)
+        await hold(1, 0.01)                                      # a short push on Sound: next page
+        assert c.page == "music"
+    run(go())
+
+
+def test_strip_says_what_the_dials_do(tmp_path):
+    ma, surf, c, posts = sound_env(tmp_path)
+
+    async def go():
+        await c.refresh()
+        assert c.acts() == [[("Push", "mute")], [("Hold", "sound")], [("Push", "play it")],
+                            [("Push", "play"), ("Hold", "add song")]]
+        c.page = "Sound"
+        assert c.acts()[1:] == [[("Push", "page"), ("Hold", "music")], [("Hold", "0 dB")], [("Hold", "0 dB")]]
+    run(go())
+    ma, surf, c, posts = sound_env(tmp_path, VIDEO)
+
+    async def video():
+        await c.refresh()
+        assert c.acts()[2:] == [[], []]                          # dials 3 and 4 do nothing with a video
+        widest = [[("Push", "bar vol"), ("Hold", "mute")], [("Push", "page"), ("Hold", "music")],
+                  [("Push", "play it")], [("Push", "play"), ("Hold", "add song")]]
+        for dial in widest:
+            text = "   ".join("%s %s" % a for a in dial)
+            assert Fonts().get(13, True).getlength(text) < ui.ZONE - 6
+    run(video())
+
+
+def test_sound_page_volume_is_the_musics_without_a_video(tmp_path):
+    ma, surf, c, posts = sound_env(tmp_path)
+
+    async def go():
+        await c.refresh()
+        c.page = "Sound"
+        c.dial_turn(0, 5)
+        await settle(c, 0.4)
+        assert ("players/cmd/volume_set", {"player_id": "salon", "volume_level": 30}) in ma.calls
+        assert not posts
+    run(go())
+
+
+def test_sound_page_without_an_equalizer_in_the_agent(tmp_path):
+    ma, surf, c, posts = sound_env(tmp_path, VIDEO, has_eq=False)
+
+    async def go():
+        await c.refresh()
+        c.page = "Sound"
+        c.key(1, True)
+        c.dial_turn(2, 1)
+        await settle(c)
+        assert not posts and not c.eq.ok
+        c.draw()
+    run(go())

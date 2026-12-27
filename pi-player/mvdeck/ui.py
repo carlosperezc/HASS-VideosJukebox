@@ -429,20 +429,62 @@ def ring(d: ImageDraw.ImageDraw, cx, cy, r, frac, on=True, width=5):
 def _zone_box(d, z, active):
     x = (z - 1) * ZONE
     if active:
-        d.rounded_rectangle((x + 4, 42, x + ZONE - 4, 98), 10, fill=(22, 12, 38))
+        d.rounded_rectangle((x + 4, 34, x + ZONE - 4, 77), 8, fill=(22, 12, 38))
     elif z > 1:
-        d.line((x, 50, x, 92), fill=SEP, width=1)
+        d.line((x, 38, x, 75), fill=SEP, width=1)
     return x
 
 
+ACT = (255, 214, 120)          # "Push", "Hold"
+
+
+def actions(p: Painter, acts: list | None):
+    """The line at the bottom of the strip: what each dial does when pushed or held.
+    acts: one list of (verb, what) per dial, e.g. [("Push", "page"), ("Hold", "sound")]."""
+    if not acts:
+        return
+    p.img.paste((14, 8, 28), (0, 79, STRIP[0], STRIP[1]), Image.new("L", (STRIP[0], STRIP[1] - 79), 215))
+    font = p.f.get(13, True)
+    for z, dial in enumerate(acts):
+        if z:
+            p.d.line((z * ZONE, 82, z * ZONE, 96), fill=SEP, width=1)
+        bits = [b for n, (verb, what) in enumerate(dial)
+                for b in (("   " if n else "") + verb + " ", what)]
+        x = z * ZONE + (ZONE - sum(p.d.textlength(b, font=font) for b in bits)) / 2
+        for n, b in enumerate(bits):
+            p.d.text((x, 89), b, font=font, fill=TEXT if n % 2 else ACT, anchor="lm")
+            x += p.d.textlength(b, font=font)
+
+
+def _volume_zone(p: Painter, s: dict):
+    """Dial 1's zone: the volume knob (volume, muted, vol_label, over1 of strip())."""
+    d = p.d
+    ov = s.get("over1")
+    x = _zone_box(d, 1, bool(ov))
+    vol = s.get("volume")
+    try:
+        vol = int(ov["frac"] * 100) if ov else int(vol)
+    except (TypeError, ValueError):
+        vol = None
+    muted = bool(s.get("muted")) and not ov
+    icon(d, "speaker", x + 26, 56, 24, (255, 214, 120) if muted else TEXT)
+    label = s.get("vol_label") or "Volume"              # "PC volume" while dial 1 turns the PC's
+    pc = label != "Volume"
+    p.text((x + 48, 46), ("PC muted" if pc else "Muted") if muted else label, 13,
+           (255, 214, 120) if muted else (120, 200, 255) if pc else FAINT, anchor="lm")
+    p.text((x + 48, 65), "%d%%" % vol if vol is not None else "–", 18, TEXT, bold=True, anchor="lm")
+    ring(d, x + 166, 57, 17, (vol or 0) / 100, on=not muted)
+
+
 def strip(fonts: Fonts, s: dict) -> Image.Image:
-    """Top row: what is playing. Bottom row: one control above each dial (volume, position, queue,
-    playlists), lit while that dial is being turned.
+    """Top row: what is playing. Middle row: one control above each dial (volume, position, queue,
+    playlists), lit while that dial is being turned. Bottom row: what pushing and holding it does.
     s: speaker, title, artist, pos, dur, volume, muted, cover, and
          over1 {"label","value","frac"} the volume being dialled in
          over2 {"label","value","frac"} the seek target
          queue {"label","title","sub","active"}   dial 3
          lists {"label","title","sub","active"}   dial 4
+         acts  the bottom row, see actions()
          msg   a line that replaces the whole strip for a few seconds"""
     img = cover_bg(s.get("cover"))
     p = Painter(img, fonts)
@@ -457,53 +499,67 @@ def strip(fonts: Fonts, s: dict) -> Image.Image:
     if title:
         tf = fonts.get(22, True)
         tw = min(d.textlength(title, font=tf), 500)
-        p.text((14, 21), title, 22, TEXT, bold=True, anchor="lm", width=500)
+        p.text((14, 17), title, 22, TEXT, bold=True, anchor="lm", width=500)
         if s.get("artist") and tw < 480:
-            p.text((14 + tw + 12, 22), s["artist"], 17, SOFT, anchor="lm", width=600 - tw - 12)
+            p.text((14 + tw + 12, 18), s["artist"], 17, SOFT, anchor="lm", width=600 - tw - 12)
     else:
-        p.text((14, 21), "Nothing playing", 22, TEXT, bold=True, anchor="lm")
-    p.text((786, 22), spk, 14, FAINT, anchor="rm", width=170)
+        p.text((14, 17), "Nothing playing", 22, TEXT, bold=True, anchor="lm")
+    p.text((786, 18), spk, 14, FAINT, anchor="rm", width=170)
 
-    # dial 1: volume knob
-    ov = s.get("over1")
-    x = _zone_box(d, 1, bool(ov))
-    vol = s.get("volume")
-    try:
-        vol = int(ov["frac"] * 100) if ov else int(vol)
-    except (TypeError, ValueError):
-        vol = None
-    muted = bool(s.get("muted")) and not ov
-    icon(d, "speaker", x + 26, 70, 26, (255, 214, 120) if muted else TEXT)
-    label = s.get("vol_label") or "Volume"              # "PC volume" while dial 1 turns the PC's
-    pc = label != "Volume"
-    p.text((x + 48, 56), ("PC muted" if pc else "Muted") if muted else label, 13,
-           (255, 214, 120) if muted else (120, 200, 255) if pc else FAINT, anchor="lm")
-    p.text((x + 48, 79), "%d%%" % vol if vol is not None else "–", 20, TEXT, bold=True, anchor="lm")
-    ring(d, x + 166, 70, 20, (vol or 0) / 100, on=not muted)
+    _volume_zone(p, s)
 
     # dial 2: position / seek
     ov = s.get("over2")
     x = _zone_box(d, 2, bool(ov))
     pos, dur = (s.get("pos") or 0), (s.get("dur") or 0)
     if ov:
-        p.text((x + 14, 56), "Seek to", 13, (255, 255, 255), anchor="lm")
-        p.text((x + ZONE - 14, 56), ov["value"], 17, TEXT, bold=True, anchor="rm")
-        sbar(p, x + 14, 76, ZONE - 28, 10, ov.get("frac", 0))
+        p.text((x + 14, 46), "Seek to", 13, (255, 255, 255), anchor="lm")
+        p.text((x + ZONE - 14, 46), ov["value"], 16, TEXT, bold=True, anchor="rm")
+        sbar(p, x + 14, 60, ZONE - 28, 10, ov.get("frac", 0))
     else:
-        p.text((x + 14, 56), fmt_time(pos) if title else "", 14, SOFT, anchor="lm")
-        p.text((x + ZONE - 14, 56), "-" + fmt_time(max(0, dur - pos)) if title and dur else "", 14, SOFT,
+        p.text((x + 14, 46), fmt_time(pos) if title else "", 14, SOFT, anchor="lm")
+        p.text((x + ZONE - 14, 46), "-" + fmt_time(max(0, dur - pos)) if title and dur else "", 14, SOFT,
                anchor="rm")
-        sbar(p, x + 14, 76, ZONE - 28, 10, (pos / dur) if dur and title else 0)
+        sbar(p, x + 14, 60, ZONE - 28, 10, (pos / dur) if dur and title else 0)
 
     # dials 3 and 4: queue and playlists
     for z, key, glyph in ((3, "queue", "list"), (4, "lists", "playlist")):
         zz = s.get(key) or {}
         x = _zone_box(d, z, bool(zz.get("active")))
-        icon(d, glyph, x + 24, 70, 24, TEXT)
-        p.text((x + 44, 52), zz.get("label", ""), 12, (255, 255, 255) if zz.get("active") else FAINT, anchor="lm",
+        icon(d, glyph, x + 24, 56, 22, TEXT)
+        p.text((x + 44, 45), zz.get("label", ""), 12, (255, 255, 255) if zz.get("active") else FAINT, anchor="lm",
                width=ZONE - 52)
-        p.text((x + 44, 71), zz.get("title", ""), 16, TEXT, bold=True, anchor="lm", width=ZONE - 52)
-        p.text((x + 44, 89), zz.get("sub", ""), 12, SOFT, anchor="lm", width=ZONE - 52)
+        p.text((x + 44, 64), " · ".join(v for v in (zz.get("title"), zz.get("sub")) if v), 15, TEXT, bold=True,
+               anchor="lm", width=ZONE - 52)
+    actions(p, s.get("acts"))
+    return img
+
+
+def eq_strip(fonts: Fonts, s: dict) -> Image.Image:
+    """The Sound page: what is on, then the volume and one slider with its zero in the middle above
+    each dial. s: head, note, acts, on, max (dB), bands [(label, dB, active)] and strip()'s volume, msg."""
+    img = strip_bg()
+    p = Painter(img, fonts)
+    d = p.d
+    if s.get("msg"):
+        p.text((400, 50), s["msg"], 30, TEXT, bold=True, anchor="mm", width=760)
+        return img
+    p.text((14, 17), s.get("head", ""), 22, TEXT, bold=True, anchor="lm", width=270)
+    p.text((786, 18), s.get("note", ""), 14, ACT, anchor="rm", width=400)
+    _volume_zone(p, s)
+    on = s.get("on")
+    for z, (label, db, active) in enumerate(s["bands"], 2):
+        x = _zone_box(d, z, active)
+        p.text((x + 14, 46), label, 14, TEXT if active else SOFT, anchor="lm")
+        p.text((x + ZONE - 14, 46), "%+d dB" % db if db else "0 dB", 16, TEXT if on else FAINT, bold=True, anchor="rm")
+        x0, x1, y = x + 14, x + ZONE - 14, 65
+        mid = (x0 + x1) / 2
+        end = mid + (x1 - x0) / 2 * db / s["max"]
+        d.rounded_rectangle((x0, y - 5, x1, y + 5), 5, fill=BAR_TRACK)
+        if db:
+            d.rounded_rectangle((min(mid, end), y - 5, max(mid, end), y + 5), 3, fill=TEXT if on else FAINT)
+        d.line((mid, y - 8, mid, y + 8), fill=TEXT if on else FAINT, width=2)
+    actions(p, s.get("acts"))
     return img
 
 

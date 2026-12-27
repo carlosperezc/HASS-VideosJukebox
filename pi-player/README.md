@@ -155,8 +155,8 @@ No Companion, no PC: `mvdeck.service` talks to Music Assistant directly (its HTT
 |---|---|---|
 | Keys, top row | | cover (play/pause), previous, play/pause, next |
 | Keys, bottom row | | speaker (opens the speakers page), shuffle, repeat (off/all/one), like |
-| Dial 1 | volume (the bar's, or the PC's) | switch between the bar's and the PC's volume (with a PC page; back to the bar after 30 s untouched); **hold** 1 s: mute |
-| Dial 2 | seek (5 s a step, applied when you stop) | **next page** (on every page) |
+| Dial 1 | volume (the bar's, or the PC's) | switch between the bar's and the PC's volume (with a PC page; back to the bar after 30 s untouched); **hold** 1 s: mute (the video's sound while one plays) |
+| Dial 2 | seek (5 s a step, applied when you stop) | **next page** (on every page); **hold** 1 s: the Sound page, and back to music |
 | Dial 3 | scroll the queue | jump to that track |
 | Dial 4 | scroll the playlists | play it; **hold** 1 s: add the current track to it |
 | Touch strip | | tap above dials 1-2: play/pause; above 3/4: same as pushing that dial; long press above 4: add |
@@ -174,6 +174,8 @@ The pages go music → PC (`deck.pc`) → your Home Assistant pages (`deck.pages
 PC and Home Assistant pages turning dial 4 goes through the pages. The strip shows the page's name
 and number.
 
+The strip's last line says what pushing and holding each dial does on the page shown.
+
 Home Assistant pages: up to 8 keys each, with the same key settings as the PC page below.
 
 ```yaml
@@ -185,6 +187,19 @@ deck:
         - {label: Film, entity: scene.film}                # scene/script: turn_on
         - {label: Garage, entity: cover.garage, service: cover.toggle}
 ```
+
+### The Sound page
+
+**Hold dial 2** (about 1 s) on any page to open it, and again to go back to the music page.
+
+The equalizer of the **videos** (music from Music Assistant does not go through it). It is a filter in mpv
+(`mvpi/eq.py`), after the jukebox's loudness correction, and changes while the video plays.
+
+- **Keys:** six presets (`deck.eq.presets`), EQ on/off to compare, back to the music page.
+- **Dial 1:** the volume, as on the music page. **Dials 2, 3, 4:** bass, mid, treble, ±10 dB; hold dial 3 or 4 for 0 dB.
+- A boosted band lowers the whole level by as much, so it does not distort: turn the volume up if needed.
+- The settings are kept in `~/.local/state/mvpi/eq.json` of the agent's user. `deck.eq: false` removes the page.
+- Icon set pictures: `eq_<preset>` (`eq_bass`), `eq_on`, `eq_off`; without them the name is drawn in the frame.
 
 ### The PC page
 

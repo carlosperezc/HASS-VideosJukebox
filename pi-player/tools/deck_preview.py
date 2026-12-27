@@ -5,6 +5,7 @@ python pi-player/tools/deck_preview.py [out.png] [icon set: forge (default) | no
 import asyncio
 import io
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -132,6 +133,18 @@ async def shots():
         c.page = "PC"
         c.draw()
         out.append(device(surf, fonts, caption, PC_DIALS))
+
+    from test_deck import VIDEO, sound_env               # the Sound page
+    with tempfile.TemporaryDirectory() as tmp:
+        _, surf, c, _ = sound_env(Path(tmp), VIDEO)
+        await c.refresh()
+        c.page = "Sound"
+        await c.eq.press(2)
+        await c.eq._sender
+        c.dial_turn(3, 0)
+        c.draw()
+        out.append(device(surf, fonts, "Sound page: the videos' equalizer",
+                          ["volume", "bass", "mid", "treble"]))
 
     from mvdeck.pcpage import HaPage                     # a Home Assistant page (deck.pages)
     ha = FakeHA(True)

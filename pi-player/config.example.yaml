@@ -79,6 +79,14 @@ deck:                               # Stream Deck + on this Pi's USB (mvdeck); t
   dim_after_s: 300                  # untouched and nothing playing
   icons: forge                      # key pictures: a folder of mvdeck/icons (or a path); "" = drawn icons.
                                     # Home Assistant keys find theirs by label (or icon:), see mvdeck/iconset.py
+  eq:                               # the Sound page: the videos' equalizer (eq: false = no Sound page)
+    presets:                        # up to 6 keys; dB, -10 to 10
+      - {label: Flat}
+      - {label: Bass, bass: 6}
+      - {label: Rock, bass: 4, mid: -2, treble: 3}
+      - {label: Vocal, bass: -2, mid: 4, treble: 1}
+      - {label: Bright, treble: 5}
+      - {label: Soft, mid: -1, treble: -4}
   pc:                               # the PC page (push dial 2): Home Assistant keys + the PC's media/volume
     media: hackintosh               # PC Monitor's node name (X:\PC_Monitor controls)
     keys:                           # 8 keys, top row first; greyed out while their entity is unavailable

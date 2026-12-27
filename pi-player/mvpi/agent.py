@@ -25,6 +25,7 @@ import yaml
 from aiohttp import web
 from PIL import Image, ImageDraw, ImageFilter
 
+from mvpi import eq as eqlib
 from mvpi import ha as hamod
 from mvpi.lcdbus import LcdBus
 from mvpi.mpv import Mpv, MpvError
@@ -134,6 +135,7 @@ class Config:
     start_volume: int = 50          # the video volume (mpv, 0-100) when none was kept yet
     volume_file: str = "~/.local/state/mvpi/volume"   # the last volume set, kept across mpv and Pi restarts
                                     # ("": always start at start_volume)
+    eq_file: str = "~/.local/state/mvpi/eq.json"      # the equalizer (mvpi/eq.py), kept the same way ("": flat at start)
     shm_dir: str = "/run/mvpi"       # not /dev/shm: logind empties that when the user's last SSH session ends
     ha_url: str = "http://homeassistant.local:8123"
     ha_poll_s: float = 5
@@ -218,6 +220,8 @@ class Agent:
         self._fc_at = -1e9
         self._disk_ids_at = -1e9
         self.clients: set[web.WebSocketResponse] = set()
+        self.eq = eqlib.load(self._eq_path())
+        self._eq_made: dict | None = None    # the settings mpv's filter was made with (None: no filter yet)
         self.current: dict | None = None     # {"id", "meta", "entry"} of the stream on screen
         self.paused = False
         self.toast: tuple[str, ...] | None = None   # title, text, level, icon[, colour]
@@ -289,6 +293,7 @@ class Agent:
         if not body.get("seek"):
             await self.pause_music()
         await self.mpv.set("pause", False)
+        await self._eq_filter()                     # the new file starts with the current equalizer
         res = await self.mpv.command("loadfile", body["url"], "replace", timeout=10)
         entry = res.get("playlist_entry_id") if isinstance(res, dict) else None
         self.current = {"id": body.get("id"), "meta": body.get("meta") or {}, "entry": entry}
@@ -362,6 +367,8 @@ class Agent:
             # not awaited here: this runs inside mpv's reader, which must stay free to deliver the
             # answer to the position request (awaiting it here waited 5 s for a timeout every time)
             self._started_task = asyncio.create_task(self._send_started())
+            if self.eq != self._eq_made:            # a seek put back the gains the filter was made with
+                self._eq_task = asyncio.create_task(self._eq_again())
         elif ev == "end-file" and cur:
             entry = msg.get("playlist_entry_id")
             if entry is not None and cur.get("entry") is not None and entry != cur["entry"]:
@@ -381,6 +388,8 @@ class Agent:
             self._shown = None                      # overlays are gone with the old mpv
             with contextlib.suppress(MpvError):     # a new mpv starts at 100: back to the last volume
                 await self.mpv.set("volume", self.saved_volume())
+            self._eq_made = None
+            await self._eq_filter()
             await self.set_mode(self.mode, force=True)
         elif ev == "mpv-stopped" and cur and not msg.get("planned"):
             await self.send("error", reason="mpv stopped")
@@ -776,6 +785,50 @@ class Agent:
             tmp.replace(path)
         except OSError as err:
             log.warning("Cannot keep the volume in %s: %s", path, err)
+
+    # ------------------------------------------------------------------ equalizer (mvpi/eq.py)
+
+    def _eq_path(self) -> Path | None:
+        return Path(os.path.expanduser(self.cfg.eq_file)) if self.cfg.eq_file else None
+
+    async def _eq_filter(self) -> None:
+        """Make mpv's filter with the current settings, unless it was. Without it videos play unchanged."""
+        if self.eq == self._eq_made:
+            return
+        want = dict(self.eq)
+        try:
+            await self.mpv.command("af", "add", eqlib.graph(want))
+            self._eq_made = want
+        except (MpvError, asyncio.TimeoutError) as err:
+            log.warning("No equalizer: mpv refused the filter (%s)", err)
+
+    async def _eq_live(self) -> None:
+        """Change the filter while it plays, without a gap."""
+        for cmd in eqlib.commands(self.eq):
+            await self.mpv.command(*cmd)
+
+    async def _eq_again(self) -> None:
+        try:
+            await self._eq_live()
+        except (MpvError, asyncio.TimeoutError) as err:
+            log.warning("Equalizer not set again after a seek: %s", err)
+
+    async def set_eq(self, new: dict) -> None:
+        """Set the videos' equalizer and keep it (Stream Deck, Sound page)."""
+        self.eq = eqlib.clean(new, self.eq)
+        if self.current and self._eq_made:
+            try:
+                await self._eq_live()
+            except MpvError as err:                 # still loading: set when it starts (playback-restart)
+                log.debug("Equalizer not changed live: %s", err)
+        else:
+            await self._eq_filter()                 # nothing plays: there is no running filter to change
+            if not self._eq_made:
+                raise MpvError("no equalizer")
+        try:
+            eqlib.save(self._eq_path(), self.eq)
+        except OSError as err:
+            log.warning("Cannot keep the equalizer in %s: %s", self.cfg.eq_file, err)
 
     def _audio_device(self) -> str:
         for a in self.cfg.mpv_args:
@@ -1332,7 +1385,9 @@ class Agent:
             web.post("/play", self.h_play), web.post("/pause", self.h_pause), web.post("/stop", self.h_stop),
             web.post("/notify", self.h_notify), web.post("/caption", self.h_caption),
             web.get("/status", self.h_status), web.get("/events", self.h_events),
-            web.get("/frame", self.h_frame), web.post("/volume", self.h_volume), web.get("/panel", self.h_panel)])
+            web.get("/frame", self.h_frame), web.post("/volume", self.h_volume), web.post("/eq", self.h_eq),
+            web.post("/mute", self.h_mute),
+            web.get("/panel", self.h_panel)])
         return app
 
     async def h_play(self, req: web.Request) -> web.Response:
@@ -1389,14 +1444,16 @@ class Agent:
             m = self.current["meta"]
             video = {k: m.get(k) for k in ("artist", "title", "year", "mix", "kind", "duration", "up_next")}
             video["position"] = float(m.get("start") or 0) + await self.position()
-        vol = None
+        vol = muted = None
         with contextlib.suppress(MpvError):
             vol = await self.mpv.get("volume", None)
+            muted = await self.mpv.get("mute", None)
         return web.json_response({"name": self.name, "state": state,
                                   "id": self.current["id"] if self.current else None,
                                   "position": await self.position(), "mode": self.mode,
                                   "music": bool(self.music), "video": video,
                                   "volume": round(vol) if isinstance(vol, (int, float)) else None,
+                                  "muted": bool(muted), "eq": self.eq,
                                   "frame": self.frame_n if self.current and self.frame else 0})
 
     async def h_frame(self, req: web.Request) -> web.Response:
@@ -1409,6 +1466,21 @@ class Agent:
         vol = max(0, min(100, int((await req.json()).get("volume", 100))))
         await self.set_volume(vol)
         return web.json_response({"ok": True, "volume": vol})
+
+    async def h_mute(self, req: web.Request) -> web.Response:
+        """{"mute": bool}: the video's sound off or on, for the Stream Deck."""
+        mute = bool((await req.json()).get("mute", True))
+        await self.mpv.set("mute", mute)
+        self._media_force = True                    # Home Assistant shows it at once
+        return web.json_response({"ok": True, "muted": mute})
+
+    async def h_eq(self, req: web.Request) -> web.Response:
+        """{"on": bool, "bass" / "mid" / "treble": -10..10 dB}: the videos' equalizer; what is left out stays."""
+        try:
+            await self.set_eq(await req.json())
+        except (MpvError, asyncio.TimeoutError) as err:
+            raise web.HTTPServiceUnavailable(text=f"mpv: {err}") from err
+        return web.json_response({"ok": True, "eq": self.eq})
 
     async def h_events(self, req: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20)
