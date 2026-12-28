@@ -38,7 +38,7 @@ from mvpi.panel import Fonts
 
 from . import ui
 from .eqpage import EqPage
-from .ma import MaError, MusicAssistant, elapsed
+from .ma import MaError, MusicAssistant, elapsed, outside_source
 
 log = logging.getLogger("mvdeck")
 
@@ -271,6 +271,8 @@ class Controller:
             self.players = await self.ma.players(self.cfg.players)
             self.pl = self._pick() or {}
             self.q = await self.ma.queue(self.pid) if self.pid else {}
+            if not self.q:                       # AirPlay and the like play without a queue
+                self.q = outside_source(self.pl) or {}
             ci = self.q.get("current_index")
             if ci is not None and int(self.q.get("items") or 0) > ci + 1:
                 items = await self.ma.queue_items(self.qid, ci + 1, 1)
@@ -282,7 +284,7 @@ class Controller:
             if self.error != str(e):
                 log.warning("%s", e)
             self.error = str(e)
-        url = self.ma.image_url(self.q.get("current_item"), 240)
+        url = self.q.get("cover") or self.ma.image_url(self.q.get("current_item"), 240)
         if url != self.cover_url:
             self.cover_url = url
             self.cover = await self.ma.fetch(url) if url else None
@@ -368,6 +370,8 @@ class Controller:
             self.vol_target = max(0, min(100, base + steps * self.cfg.volume_step))
             self.vol_at = now
             self._run(self._apply_volume(self.vol_target))
+        elif i == 1 and self.outside and not self.outside["seek"]:
+            self.say(self._not_here())
         elif i == 1:
             dur = self._dur()
             base = self.seek_target if self.seek_target is not None else elapsed(self.q)
@@ -550,28 +554,49 @@ class Controller:
         if not self.pid:
             raise MaError("no speaker available")
 
-    async def _play_pause(self):
+    @property
+    def outside(self) -> dict | None:
+        """The source playing from outside Music Assistant's queues (ma.outside_source), or None."""
+        return self.q.get("outside")
+
+    def _not_here(self) -> str:
+        return "%s: use the device that is playing" % self.outside["name"]
+
+    async def _transport(self, queue_cmd: str, player_cmd: str, can: str | None):
+        """A queue command; for an outside source the player's own, if the source allows it. The queue's
+        would start this speaker's old queue over it."""
         self._need()
-        await self.ma("player_queues/play_pause", queue_id=self.qid)
+        if not self.outside:
+            await self.ma("player_queues/" + queue_cmd, queue_id=self.qid)
+        elif can and not self.outside[can]:
+            self.say(self._not_here())
+        else:
+            await self.ma("players/cmd/" + player_cmd, player_id=self.pid)
+
+    async def _play_pause(self):
+        await self._transport("play_pause", "play_pause", "play_pause")
 
     async def _stop(self):
-        self._need()
-        await self.ma("player_queues/stop", queue_id=self.qid)
+        await self._transport("stop", "stop", None)
 
     async def _next(self):
-        self._need()
-        await self.ma("player_queues/next", queue_id=self.qid)
+        await self._transport("next", "next", "next_previous")
 
     async def _prev(self):
-        self._need()
-        await self.ma("player_queues/previous", queue_id=self.qid)
+        await self._transport("previous", "previous", "next_previous")
 
     async def _shuffle(self):
         self._need()
+        if self.outside:
+            self.say(self._not_here())
+            return
         await self.ma("player_queues/shuffle", queue_id=self.qid, shuffle_enabled=not self.q.get("shuffle_enabled"))
 
     async def _repeat(self):
         self._need()
+        if self.outside:
+            self.say(self._not_here())
+            return
         nxt = {"off": "all", "all": "one"}.get(self.q.get("repeat_mode") or "off", "off")
         await self.ma("player_queues/repeat", queue_id=self.qid, repeat_mode=nxt)
 
@@ -587,6 +612,9 @@ class Controller:
     async def _like(self):
         mi = self._media()
         uri = mi.get("uri")
+        if self.outside:
+            self.say("%s: not in the library" % self.outside["name"])
+            return
         if not uri:
             raise MaError("nothing playing")
         fav = self._is_fav(mi)
@@ -615,7 +643,10 @@ class Controller:
         if at != self.seek_at or self.seek_target is None or not self.pid:
             return
         target, self.seek_target = int(self.seek_target), None
-        await self.ma("player_queues/seek", queue_id=self.qid, position=target)
+        if self.outside:
+            await self.ma("players/cmd/seek", player_id=self.pid, position=target)
+        else:
+            await self.ma("player_queues/seek", queue_id=self.qid, position=target)
 
     async def _load_qcur(self, idx: int):
         await asyncio.sleep(0.15)
@@ -662,6 +693,9 @@ class Controller:
         if not pl.get("is_editable"):
             raise MaError("%s can't be changed" % pl.get("name"))
         uri = self._media().get("uri")
+        if self.outside:
+            self.say("%s: not in the library" % self.outside["name"])
+            return
         if not uri:
             raise MaError("nothing playing")
         await self.ma("music/playlists/add_playlist_tracks", db_playlist_id=pl["item_id"], uris=[uri])
@@ -688,7 +722,7 @@ class Controller:
 
     async def _choose(self, p: dict):
         new = p["player_id"]
-        if self.pid and new != self.pid and self.q.get("state") == "playing":
+        if self.pid and new != self.pid and self.q.get("state") == "playing" and not self.outside:
             await self.ma("player_queues/transfer", source_queue_id=self.qid, target_queue_id=new, auto_play=True)
             log.info("queue moved %s -> %s", self.pid, new)
         self.player = new
@@ -720,7 +754,7 @@ class Controller:
         cur = self.q.get("current_item")
         s = {"speaker": self.pl.get("_name"), "state": self.q.get("state"),
              "title": self._title(cur) if cur else "", "artist": self._artist(cur),
-             "pos": elapsed(self.q), "dur": self._dur(),
+             "pos": min(elapsed(self.q), self._dur() or 1e9), "dur": self._dur(),
              "volume": self.vol_target if self.vol_target is not None else self.pl.get("volume_level"),
              "muted": self.pl.get("volume_muted"), "acts": self.acts()}
         if self.vol_target is not None:
@@ -744,6 +778,8 @@ class Controller:
             s["queue"] = {"label": ("Up next  %d/%d" % (ci + 2, n)) if nx and ci is not None else "Queue",
                           "title": self._title(nx) if nx else ("End of queue" if n else "Empty"),
                           "sub": self._artist(nx)}
+            if self.outside:
+                s["queue"] = {"label": "Playing from", "title": self.outside["name"], "sub": ""}
         pl = self._cur_list()
         if pl:
             s["lists"] = {"label": "Playlist  %d/%d" % (self.lcur % len(self.lists) + 1, len(self.lists)),
@@ -789,7 +825,7 @@ class Controller:
         fav = self._is_fav(self._media())
         return [
             ui.key_cover(f, self.cover, playing or not self.q.get("current_item"),
-                         fav if self.q.get("current_item") else None),
+                         fav if self.q.get("current_item") and not self.outside else None),
             ui.key_icon(f, "prev", tint="purple", off_tint=None),
             ui.key_icon(f, "pause" if playing else "play", tint="pink", off_tint=None),
             ui.key_icon(f, "next", tint="purple", off_tint=None),

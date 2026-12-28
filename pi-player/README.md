@@ -164,6 +164,10 @@ No Companion, no PC: `mvdeck.service` talks to Music Assistant directly (its HTT
 Picking another speaker while music plays moves the queue there. The deck dims after 5 minutes
 untouched with nothing playing. Unplugging and replugging is fine: the service finds it again.
 
+Music that plays on the speaker from outside Music Assistant's queue (AirPlay) is shown too: title, cover and
+progress, with "Playing from AirPlay" above dial 3. Volume and stop work; pause, next, seek, shuffle, repeat and like say
+to use the device that is playing, unless Music Assistant can control that source.
+
 The library is `streamdeck` from PyPI (>= 0.9.5; Debian's 0.9.1 has no Stream Deck + support), using
 `libhidapi-libusb0`. `50-streamdeck.rules` lets the `plugdev` group open the deck.
 

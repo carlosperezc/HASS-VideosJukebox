@@ -5,6 +5,7 @@ Same commands as lcd-music (X:\\LCD_Notifier\\notifier\\music.py), plus volume_s
 from __future__ import annotations
 
 import json
+import re
 import time
 from urllib.parse import quote
 
@@ -112,6 +113,28 @@ class MusicAssistant:
                 return await r.read() if r.status == 200 else None
         except (aiohttp.ClientError, TimeoutError, OSError):
             return None
+
+
+def outside_source(p: dict | None) -> dict | None:
+    """What a player plays from outside Music Assistant's queues (AirPlay, Spotify Connect...), in the
+    shape of a queue, else None. MA has no active queue then: title, cover and times are on the player.
+    "outside" holds the source's name and what it lets MA control."""
+    p = p or {}
+    state = p.get("playback_state") or p.get("state")
+    m = p.get("current_media") or {}
+    if state not in ("playing", "paused") or not m.get("title"):
+        return None
+    src = next((s for s in p.get("source_list") or [] if s.get("id") == p.get("active_source")), {})
+    name = re.sub(r"( Receiver)?( \(.*\))?$", "", str(src.get("name") or "")) or "Other source"
+    timed = m if m.get("elapsed_time_last_updated") else p
+    return {"state": state, "items": 0,
+            "elapsed_time": timed.get("elapsed_time"),
+            "elapsed_time_last_updated": timed.get("elapsed_time_last_updated"),
+            "current_item": {"name": m["title"], "duration": m.get("duration"),
+                             "media_item": {"name": m["title"], "artist_str": m.get("artist") or ""}},
+            "cover": re.sub(r"([?&]size=)0\b", r"\g<1>256", m.get("image_url") or "") or None,
+            "outside": {"name": name, "play_pause": bool(src.get("can_play_pause")),
+                        "next_previous": bool(src.get("can_next_previous")), "seek": bool(src.get("can_seek"))}}
 
 
 def elapsed(q: dict) -> float:
