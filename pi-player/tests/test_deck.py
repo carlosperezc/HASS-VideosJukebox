@@ -2,6 +2,7 @@
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -777,4 +778,82 @@ def test_sound_page_without_an_equalizer_in_the_agent(tmp_path):
         await settle(c)
         assert not posts and not c.eq.ok
         c.draw()
+    run(go())
+
+
+def airplay(**source):
+    """The "bar" player as Music Assistant shows it while a phone plays to it over AirPlay."""
+    src = "airplay_receiver://audio_source/bar"
+    return {"player_id": "bar", "display_name": "Bar screen", "available": True, "volume_level": 30,
+            "volume_muted": None, "state": "playing", "playback_state": "playing", "active_source": src,
+            "source_list": [{"id": "bar", "name": "Music Assistant Queue", "can_play_pause": True},
+                            {"id": src, "name": "AirPlay Receiver (Bar screen)", "can_play_pause": False,
+                             "can_next_previous": False, "can_seek": False, **source}],
+            "current_media": {"uri": src, "title": "Song A", "artist": "Artist A", "album": "Album A",
+                              "image_url": "http://ma:8095/imageproxy/abc?size=0&fmt=jpg", "duration": 318,
+                              "elapsed_time": 0, "elapsed_time_last_updated": time.time() - 60}}
+
+
+def airplay_env(tmp_path, **source):
+    ma, surf = FakeMA(), FakeSurface()
+    ma.players_[0] = airplay(**source)
+    ma.queues["bar"] = {}                              # MA answers null: no active queue
+    cfg = Config(default_player="bar", state_file=str(tmp_path / "state.json"))
+    return ma, surf, Controller(cfg, ma, surf, Fonts())
+
+
+def test_airplay_is_shown_from_the_player(tmp_path):
+    ma, surf, c = airplay_env(tmp_path)
+
+    async def go():
+        await c.refresh()
+        c.draw()
+        s = c.strip_state()
+        assert (s["title"], s["artist"], s["state"], s["dur"]) == ("Song A", "Artist A", "playing", 318)
+        assert 59 <= s["pos"] <= 62
+        assert s["queue"]["title"] == "AirPlay"
+        assert c.cover_url == "http://ma:8095/imageproxy/abc?size=256&fmt=jpg"
+    run(go())
+
+
+def test_airplay_keys_leave_the_old_queue_alone(tmp_path):
+    ma, surf, c = airplay_env(tmp_path)
+
+    async def go():
+        await c.refresh()
+        for k in (0, 1, 2, 3, 5, 6):
+            c.key(k, True)
+            await settle(c)
+            assert "AirPlay" in c.strip_state()["msg"]
+        c.dial_turn(1, 2)
+        await settle(c)
+        assert c.seek_target is None and not ma.calls
+        c.key(7, True)
+        await settle(c)
+        assert ma.calls == [("players/cmd/stop", {"player_id": "bar"})]
+        await c._choose({"player_id": "salon", "_name": "Salon"})
+        assert len(ma.calls) == 1                      # no old queue moved to the new speaker
+    run(go())
+
+
+def test_outside_source_that_can_be_controlled(tmp_path):
+    ma, surf, c = airplay_env(tmp_path, can_play_pause=True, can_next_previous=True)
+
+    async def go():
+        await c.refresh()
+        c.key(2, True)
+        c.key(3, True)
+        await settle(c)
+        assert [x[0] for x in ma.calls] == ["players/cmd/play_pause", "players/cmd/next"]
+    run(go())
+
+
+def test_nothing_playing_without_a_queue(tmp_path):
+    ma, surf, c = airplay_env(tmp_path)
+    ma.players_[0].update(state="idle", playback_state="idle")
+
+    async def go():
+        await c.refresh()
+        c.draw()
+        assert c.q == {} and not c.strip_state()["title"]
     run(go())
